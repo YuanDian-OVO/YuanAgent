@@ -1,0 +1,22 @@
+# Local credentials and encrypted runtime settings
+.env
+.env.*
+settings.dat
+*.tmp
+
+# Local test builds
+*-tests.exe
+*-check.exe
+*.o
+*.obj
+*.pdb
+
+# Local GUI and mock-server scratch directories
+/_ui_*/
+/_api_store_*/
+/_live_*/
+
+# Logs and OS metadata
+*.log
+Thumbs.db
+Desktop.ini
