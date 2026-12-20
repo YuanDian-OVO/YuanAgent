@@ -656,3 +656,86 @@ static std::string protocolExtraHeaders(const std::string& protocol, const std::
         return "x-goog-api-key: " + apiKey + "\r\n";
     return "";
 }
+
+// Builds the model-listing URL for each protocol so the UI can discover the
+// models a service actually offers. A custom gateway path is retained and
+// receives /models; a bare host receives the provider's usual version prefix.
+static std::string protocolModelsUrl(const std::string& protocol, const std::string& baseUrl) {
+    std::string url = trimEndpointSlashes(baseUrl);
+    if (url.empty()) return url;
+    std::string host, path;
+    if (!inspectEndpointUrl(url, host, path)) return url;
+    // Strip a full action endpoint back to its resource base.
+    std::string lookup = asciiLower(url);
+    const char* actionSuffix = endsWith(path, "/chat/completions") ? "/chat/completions" :
+        (endsWith(path, "/responses") ? "/responses" :
+         (endsWith(path, "/messages") ? "/messages" : ""));
+    if (actionSuffix[0]) {
+        size_t action = lookup.rfind(actionSuffix);
+        if (action != std::string::npos) url.erase(action);
+    } else {
+        size_t generateMarker = lookup.find(":generatecontent");
+        if (generateMarker != std::string::npos) {
+            size_t modelsMarker = lookup.rfind("/models/", generateMarker);
+            if (modelsMarker != std::string::npos) url.erase(modelsMarker);
+        }
+    }
+    std::string host2, path2;
+    if (!inspectEndpointUrl(url, host2, path2)) return url;
+    if (endsWith(path2, "/models")) return url;
+    if (path2.empty() || path2 == "/") {
+        if (protocol == PROTOCOL_GEMINI)
+            return joinEndpoint(url, "/v1beta/models");
+        if (host2 == "api.deepseek.com" || endsWith(host2, ".api.deepseek.com"))
+            return joinEndpoint(url, "/models");
+        return joinEndpoint(url, "/v1/models");
+    }
+    return joinEndpoint(url, "/models");
+}
+
+// Accept the common list shapes: OpenAI-style {"data":[{"id":...}]},
+// Anthropic's data array, and Gemini's {"models":[{"name":"models/..."}]}.
+// Some compatible gateways also return a bare array or include both fields.
+static void appendDiscoveredModel(std::vector<std::string>& models, const std::string& value,
+                                  bool stripModelsPrefix) {
+    std::string item = agentConfigTrim(value);
+    if (stripModelsPrefix && item.compare(0, 7, "models/") == 0) item = item.substr(7);
+    if (item.empty() || item.size() > 256 ||
+        models.size() >= 256 ||
+        std::find(models.begin(), models.end(), item) != models.end()) return;
+    for (size_t i = 0; i < item.size(); ++i) {
+        unsigned char c = (unsigned char)item[i];
+        if (c < 0x20 || c == 0x7f) return;
+    }
+    models.push_back(item);
+}
+
+static bool parseModelsResponse(const std::string& response,
+                                std::vector<std::string>& models) {
+    models.clear();
+    std::vector<std::string> items = jsonArrayValues(rawProperty(response, "data"));
+    for (size_t i = 0; i < items.size(); ++i) {
+        std::string id = stringProperty(items[i], "id");
+        if (id.empty()) id = stringProperty(items[i], "name");
+        appendDiscoveredModel(models, id, false);
+    }
+    items = jsonArrayValues(rawProperty(response, "models"));
+    for (size_t i = 0; i < items.size(); ++i) {
+        std::string name = stringProperty(items[i], "name");
+        if (name.empty()) name = stringProperty(items[i], "id");
+        appendDiscoveredModel(models, name, true);
+    }
+    if (models.empty()) {
+        size_t start = 0;
+        skipSpace(response, start);
+        if (start < response.size() && response[start] == '[') {
+            items = jsonArrayValues(response.substr(start));
+            for (size_t i = 0; i < items.size(); ++i) {
+                std::string id = stringProperty(items[i], "id");
+                if (id.empty()) id = stringProperty(items[i], "name");
+                appendDiscoveredModel(models, id, false);
+            }
+        }
+    }
+    return !models.empty();
+}

@@ -193,5 +193,75 @@ static void runProtocolTests() {
                     !hasText(genericBody, "reasoning_content") &&
                     hasText(genericBody, "\"tool_calls\""),
                 "DeepSeek keeps reasoning_content while generic Chat sanitizes it");
+
+    policyCheck(protocolModelsUrl(PROTOCOL_OPENAI,
+                                  "https://api.openai.com/v1/chat/completions") ==
+                    "https://api.openai.com/v1/models" &&
+                    protocolModelsUrl(PROTOCOL_RESPONSES, "https://api.openai.com/v1") ==
+                        "https://api.openai.com/v1/models" &&
+                    protocolModelsUrl(PROTOCOL_ANTHROPIC, "https://api.anthropic.com/v1/messages") ==
+                        "https://api.anthropic.com/v1/models" &&
+                    protocolModelsUrl(PROTOCOL_OPENAI, "https://api.deepseek.com") ==
+                        "https://api.deepseek.com/models" &&
+                    protocolModelsUrl(PROTOCOL_GEMINI, "https://generativelanguage.googleapis.com") ==
+                        "https://generativelanguage.googleapis.com/v1beta/models" &&
+                    protocolModelsUrl(PROTOCOL_GEMINI,
+                                      "https://generativelanguage.googleapis.com/v1beta/models/"
+                                      "gemini-test:generateContent") ==
+                        "https://generativelanguage.googleapis.com/v1beta/models" &&
+                    protocolModelsUrl(PROTOCOL_OPENAI,
+                                      "http://127.0.0.1:18765/custom/v1/chat/completions") ==
+                        "http://127.0.0.1:18765/custom/v1/models" &&
+                    protocolModelsUrl(PROTOCOL_OPENAI, "http://127.0.0.1:18765") ==
+                        "http://127.0.0.1:18765/v1/models" &&
+                    protocolModelsUrl(PROTOCOL_OPENAI,
+                                      "https://gateway.example/api/v1/models") ==
+                        "https://gateway.example/api/v1/models",
+                "model discovery derives provider endpoints without losing custom base paths");
+
+    std::vector<std::string> discovered;
+    policyCheck(parseModelsResponse(
+                    "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-chat\"},"
+                    "{\"id\":\"deepseek-reasoner\"},{\"id\":\"deepseek-chat\"}]}",
+                    discovered) &&
+                    discovered.size() == 2 && discovered[0] == "deepseek-chat" &&
+                    discovered[1] == "deepseek-reasoner",
+                "OpenAI-compatible model lists are parsed and deduplicated in order");
+    policyCheck(parseModelsResponse(
+                    "{\"data\":[{\"type\":\"model\",\"id\":\"claude-test\"}],"
+                    "\"has_more\":false}",
+                    discovered) &&
+                    discovered.size() == 1 && discovered[0] == "claude-test",
+                "Anthropic model lists are parsed");
+    policyCheck(parseModelsResponse(
+                    "{\"models\":[{\"name\":\"models/gemini-2.5-flash\","
+                    "\"displayName\":\"Gemini 2.5 Flash\"},"
+                    "{\"name\":\"models/gemini-2.5-pro\"},"
+                    "{\"name\":\"models/gemini-2.5-flash\"}]}",
+                    discovered) &&
+                    discovered.size() == 2 && discovered[0] == "gemini-2.5-flash" &&
+                    discovered[1] == "gemini-2.5-pro",
+                "Gemini model lists strip the resource prefix and keep model IDs");
+    policyCheck(parseModelsResponse(
+                    "[{\"id\":\"local-a\"},{\"name\":\"local-b\"},{\"id\":\"local-a\"}]",
+                    discovered) &&
+                    discovered.size() == 2 && discovered[0] == "local-a" &&
+                    discovered[1] == "local-b",
+                "bare model arrays from small compatible gateways are parsed");
+    policyCheck(!parseModelsResponse("{\"error\":{\"message\":\"not found\"}}", discovered) &&
+                    discovered.empty() &&
+                    !parseModelsResponse("{\"data\":[]}", discovered),
+                "unsupported or empty model-list responses fail without stale entries");
+
+    std::vector<std::string> modelShortcuts;
+    for (int i = 0; i < 10; ++i)
+        modelShortcuts.push_back("model-" + std::to_string(900 + i));
+    modelShortcuts.push_back("model-900");
+    agentNormalizeModels(modelShortcuts, "chosen-model");
+    policyCheck(modelShortcuts.size() == AGENT_CONFIG_MAX_MODELS &&
+                    modelShortcuts[0] == "chosen-model" &&
+                    modelShortcuts[1] == "model-900" &&
+                    modelShortcuts[7] == "model-906",
+                "discovered shortcuts keep the chosen model and cap the saved menu at eight");
 }
 #endif

@@ -56,17 +56,23 @@ int main() {
     check(loaded.baseUrl == input.baseUrl, "base URL round-trips");
     check(loaded.model == input.model, "model round-trips");
     check(loaded.protocol.empty(), "auto protocol remains empty for backward compatibility");
+    check(loaded.models.size() == 1 && loaded.models[0] == input.model,
+          "saving records the selected model as the first shortcut");
 
     AgentApiSettings second = input;
     second.model = "deepseek-chat";
     second.apiKey = "sk-second-roundtrip";
     second.protocol = "anthropic";
+    second.models.push_back("deepseek-reasoner");
+    second.models.push_back("deepseek-chat");
     check(saveAgentSettings(second, &saveError), "replace existing encrypted settings");
     loaded = AgentApiSettings();
     exists = false;
     check(loadAgentSettings(loaded, exists, error) && exists && loaded.model == second.model &&
-              loaded.apiKey == second.apiKey && loaded.protocol == second.protocol,
-          "replacement round-trips with the selected protocol");
+              loaded.apiKey == second.apiKey && loaded.protocol == second.protocol &&
+              loaded.models.size() == 2 && loaded.models[0] == "deepseek-chat" &&
+              loaded.models[1] == "deepseek-reasoner",
+          "replacement round-trips with the selected protocol and model shortcuts");
     check(GetFileAttributesW((file + L".tmp").c_str()) == INVALID_FILE_ATTRIBUTES, "temporary file cleaned up");
 
     if (bytes.empty()) return 2;

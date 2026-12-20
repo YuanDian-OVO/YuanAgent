@@ -566,6 +566,122 @@ static bool httpPost(const std::string& url, const std::string& apiKey,
     return true;
 }
 
+static bool httpGet(const std::string& url, const std::string& apiKey,
+                    std::string& response, DWORD& errorCode,
+                    const std::string& extraHeaders = "", bool bearerAuth = true) {
+    errorCode = 0;
+    response.clear();
+    std::wstring host, path;
+    INTERNET_PORT port = 0;
+    bool secure = false;
+    if (!parseUrl(url, host, path, port, secure)) {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+
+    HINTERNET session = WinHttpOpen(L"Win7MinimalAgent/1.0",
+                                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                    WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        errorCode = GetLastError();
+        return false;
+    }
+    WinHttpSetTimeouts(session, 5000, 5000, 10000, 15000);
+    DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+
+    HINTERNET connect = WinHttpConnect(session, host.c_str(), port, 0);
+    if (!connect) {
+        errorCode = GetLastError();
+        WinHttpCloseHandle(session);
+        return false;
+    }
+    DWORD flags = secure ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET request = WinHttpOpenRequest(connect, L"GET", path.c_str(),
+                                            NULL, WINHTTP_NO_REFERER,
+                                            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!request) {
+        errorCode = GetLastError();
+        WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+        return false;
+    }
+
+    std::wstring headers = L"Accept: application/json\r\n";
+    if (bearerAuth && !apiKey.empty()) {
+        std::wstring key(apiKey.begin(), apiKey.end());
+        headers += L"Authorization: Bearer " + key + L"\r\n";
+    }
+    if (!extraHeaders.empty())
+        headers += std::wstring(extraHeaders.begin(), extraHeaders.end());
+
+    bool ok = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
+                                 NULL, 0, 0, 0) &&
+              WinHttpReceiveResponse(request, NULL);
+    if (!ok) errorCode = GetLastError();
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (ok) {
+        WinHttpQueryHeaders(request,
+                            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
+                            WINHTTP_NO_HEADER_INDEX);
+        while (ok) {
+            DWORD available = 0;
+            if (!WinHttpQueryDataAvailable(request, &available)) {
+                errorCode = GetLastError();
+                ok = false;
+                break;
+            }
+            if (available == 0) break;
+            std::vector<char> buffer(available + 1, 0);
+            DWORD read = 0;
+            if (!WinHttpReadData(request, buffer.data(), available, &read)) {
+                errorCode = GetLastError();
+                ok = false;
+                break;
+            }
+            response.append(buffer.data(), read);
+            if (response.size() > 4 * 1024 * 1024) {
+                errorCode = ERROR_INVALID_DATA;
+                ok = false;
+                break;
+            }
+        }
+        if (status < 200 || status >= 300) {
+            errorCode = status ? status : ERROR_WINHTTP_INVALID_HEADER;
+            ok = false;
+        }
+    }
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return ok;
+}
+
+static bool fetchAvailableModels(const std::string& configuredProtocol,
+                                 const std::string& baseUrl, const std::string& apiKey,
+                                 std::vector<std::string>& models, DWORD& errorCode) {
+    models.clear();
+    errorCode = 0;
+    std::string protocol = resolveApiProtocol(configuredProtocol, baseUrl);
+    std::string url = protocolModelsUrl(protocol, baseUrl);
+    if (url.empty()) {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    std::string response;
+    std::string extraHeaders = protocolExtraHeaders(protocol, apiKey);
+    bool bearerAuth = protocol != PROTOCOL_ANTHROPIC && protocol != PROTOCOL_GEMINI;
+    if (!httpGet(url, apiKey, response, errorCode, extraHeaders, bearerAuth)) return false;
+    if (!parseModelsResponse(response, models)) {
+        errorCode = ERROR_INVALID_DATA;
+        return false;
+    }
+    return true;
+}
+
 static std::string extractJsonString(const std::string& json, const std::string& key,
                                      size_t startAt = 0) {
     const std::string marker = "\"" + key + "\"";
@@ -649,6 +765,7 @@ static std::string makeRequest(const std::string& model,
 
 static const UINT WM_AGENT_DONE = WM_APP + 1;
 static const UINT WM_OPEN_API_SETTINGS = WM_APP + 2;
+static const UINT WM_AGENT_MODELS = WM_APP + 3;
 static const int ID_CHAT = 1001;
 static const int ID_INPUT = 1002;
 static const int ID_SEND = 1003;
@@ -705,6 +822,7 @@ static std::vector<std::string> gToolLog;
 static int gCurrentSession = -1;
 static std::string gLastAnswer;
 static std::string gApiKey, gBaseUrl, gModel, gApiProtocol = PROTOCOL_AUTO, gSystemPrompt;
+static std::vector<std::string> gSavedModels; // model shortcuts offered by the picker
 static std::wstring gDefaultWorkspace;
 static std::string gDefaultPermission = PERM_WORKSPACE_WRITE;
 
@@ -718,6 +836,26 @@ struct WorkerData {
     int toolCount;
     bool ok;
 };
+
+struct ModelFetchData {
+    std::string protocol;
+    std::string baseUrl;
+    std::string apiKey;
+    std::vector<std::string> models;
+    DWORD errorCode;
+    unsigned long generation;
+    bool ok;
+};
+static unsigned long gModelFetchGeneration = 0;
+static unsigned long gModelFetchCurrent = 0;
+
+static DWORD WINAPI modelFetchThread(LPVOID parameter) {
+    ModelFetchData* data = static_cast<ModelFetchData*>(parameter);
+    data->ok = fetchAvailableModels(data->protocol, data->baseUrl, data->apiKey,
+                                    data->models, data->errorCode);
+    PostMessageW(gWindow, WM_AGENT_MODELS, 0, (LPARAM)data);
+    return 0;
+}
 
 static std::wstring toWide(const std::string& text) {
     if (text.empty()) return L"";
