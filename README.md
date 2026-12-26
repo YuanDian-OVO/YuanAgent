@@ -100,7 +100,7 @@ build_win7.bat
 
 脚本输出同目录的 `YuanAgent.exe`。使用 `-std=c++11 -Os`、函数段回收、`-static`、`-s` 与 `-mwindows` 生成无控制台窗口的最小单文件。**不启用 LTO**：GCC 16.2.0 `-flto` 出现了 `lto-wrapper`／`symtab.cc:26` 相关编译失败，因此保留稳定的非 LTO 构建。
 
-构建脚本会检查编译器目标是否为 `i686-*` 且不是 UCRT；不满足时在编译前停止，避免误把 64 位/UCRT 产物当作 Win7 交付。仓库中的 `YuanAgent.exe` 已用 **MinGW-W64 i686 MSVCRT GCC 16.2.0** 静态构建并核对：它是 **Win32 PE32（x86）GUI 程序，子系统版本 5.02，1,498,624 字节（约 1.43 MiB）**。导入表为 `COMCTL32`、`COMDLG32`、`CRYPT32`、`GDI32`、`gdiplus`、`KERNEL32`、`msvcrt`、`ole32`、`SHELL32`、`USER32`、`WINHTTP`，没有 `api-ms-win-crt-*.dll`，不需要随包分发 GCC 运行时 DLL。
+构建脚本会检查编译器目标是否为 `i686-*` 且不是 UCRT；不满足时在编译前停止，避免误把 64 位/UCRT 产物当作 Win7 交付。仓库中的 `YuanAgent.exe` 已用 **MinGW-W64 i686 MSVCRT GCC 16.2.0** 静态构建并核对：它是 **Win32 PE32（x86）GUI 程序，子系统版本 5.02，1,922,048 字节（约 1.83 MiB）**。导入表为 `COMCTL32`、`COMDLG32`、`CRYPT32`、`GDI32`、`gdiplus`、`KERNEL32`、`msvcrt`、`ole32`、`SHELL32`、`USER32`、`WINHTTP`，没有 `api-ms-win-crt-*.dll`，不需要随包分发 GCC 运行时 DLL。
 
 ## 环境检测与修复
 
