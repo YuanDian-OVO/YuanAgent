@@ -1,0 +1,34 @@
+[
+  [
+    "01_hook",
+    "给 Windows 7，装个能动手的 AI Agent！"
+  ],
+  [
+    "02_native",
+    "YuanAgent，原生 C++ 桌面 Agent。不要 Python，不要 Node，一个 exe 就能跑。"
+  ],
+  [
+    "03_models",
+    "默认 DeepSeek，也接 OpenAI、Anthropic、Gemini，多协议随你选。"
+  ],
+  [
+    "04_ask",
+    "说句话，它就调用工具。新建 hello.txt，写两行。"
+  ],
+  [
+    "05_real",
+    "写入，读回，再确认。这是真实的 API 调用，不是模拟！"
+  ],
+  [
+    "06_guard",
+    "只读、工作区内修改、完全权限。三档边界，动手前逐次校验。"
+  ],
+  [
+    "07_trace",
+    "思考与回答分开，工具调用留痕，会话也能接着聊。"
+  ],
+  [
+    "08_cta",
+    "YuanAgent，给老电脑一副新的手脚。GitHub 搜索 YuanAgent，我们下期见！"
+  ]
+]

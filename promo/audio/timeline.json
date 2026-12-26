@@ -1,0 +1,80 @@
+{
+  "fps": 30,
+  "sample_rate": 48000,
+  "duration": 44.3,
+  "total_frames": 1329,
+  "scenes": [
+    {
+      "id": "01_hook",
+      "text": "给 Windows 7，装个能动手的 AI Agent！",
+      "start": 0.0,
+      "voice_start": 0.2,
+      "voice_end": 3.715042,
+      "end": 4.035042,
+      "voice_duration": 3.515042
+    },
+    {
+      "id": "02_native",
+      "text": "YuanAgent，原生 C++ 桌面 Agent。不要 Python，不要 Node，一个 exe 就能跑。",
+      "start": 4.035042,
+      "voice_start": 4.235042,
+      "voice_end": 10.105187,
+      "end": 10.425187,
+      "voice_duration": 5.870146
+    },
+    {
+      "id": "03_models",
+      "text": "默认 DeepSeek，也接 OpenAI、Anthropic、Gemini，多协议随你选。",
+      "start": 10.425187,
+      "voice_start": 10.625187,
+      "voice_end": 15.527354,
+      "end": 15.847354,
+      "voice_duration": 4.902167
+    },
+    {
+      "id": "04_ask",
+      "text": "说句话，它就调用工具。新建 hello.txt，写两行。",
+      "start": 15.847354,
+      "voice_start": 16.047354,
+      "voice_end": 20.936583,
+      "end": 21.256583,
+      "voice_duration": 4.889229
+    },
+    {
+      "id": "05_real",
+      "text": "写入，读回，再确认。这是真实的 API 调用，不是模拟！",
+      "start": 21.256583,
+      "voice_start": 21.456583,
+      "voice_end": 26.413667,
+      "end": 26.733667,
+      "voice_duration": 4.957083
+    },
+    {
+      "id": "06_guard",
+      "text": "只读、工作区内修改、完全权限。三档边界，动手前逐次校验。",
+      "start": 26.733667,
+      "voice_start": 26.933667,
+      "voice_end": 32.533417,
+      "end": 32.853417,
+      "voice_duration": 5.59975
+    },
+    {
+      "id": "07_trace",
+      "text": "思考与回答分开，工具调用留痕，会话也能接着聊。",
+      "start": 32.853417,
+      "voice_start": 33.053417,
+      "voice_end": 37.007188,
+      "end": 37.327188,
+      "voice_duration": 3.953771
+    },
+    {
+      "id": "08_cta",
+      "text": "YuanAgent，给老电脑一副新的手脚。GitHub 搜索 YuanAgent，我们下期见！",
+      "start": 37.327188,
+      "voice_start": 37.527188,
+      "voice_end": 43.17875,
+      "end": 44.29875,
+      "voice_duration": 5.651562
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "voice": "zh-CN-YunxiNeural",
+  "rate": "+14%",
+  "pitch": "+0Hz",
+  "engine": "edge-tts"
+}

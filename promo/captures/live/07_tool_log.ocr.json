@@ -1,0 +1,79 @@
+﻿[
+    {
+        "x":  7,
+        "y":  10,
+        "w":  204,
+        "h":  18,
+        "text":  "工 具 执 行 记 录 （ 当 前 会 i 刮"
+    },
+    {
+        "x":  98,
+        "y":  81,
+        "w":  261,
+        "h":  18,
+        "text":  "write file {\"path\": \"D \\\\deepseek"
+    },
+    {
+        "x":  99,
+        "y":  104,
+        "w":  486,
+        "h":  18,
+        "text":  "hardness\\\\win7agent\\\\promo\\\\demo\\\\workspace\\\\hello txt\""
+    },
+    {
+        "x":  99,
+        "y":  127,
+        "w":  404,
+        "h":  18,
+        "text":  "\"content\": \"YuanAgent 头 ælJfi\\nOrbital Spark\\n\")"
+    },
+    {
+        "x":  98,
+        "y":  150,
+        "w":  158,
+        "h":  18,
+        "text":  "Wrote D \\deepseek"
+    },
+    {
+        "x":  99,
+        "y":  173,
+        "w":  530,
+        "h":  18,
+        "text":  "hardness\\win7agent\\promo\\demo\\workspace\\hello txt （ 37 bytes)"
+    },
+    {
+        "x":  99,
+        "y":  219,
+        "w":  256,
+        "h":  18,
+        "text":  "read file {\"path\": \"D \\\\deepseek"
+    },
+    {
+        "x":  99,
+        "y":  242,
+        "w":  492,
+        "h":  18,
+        "text":  "hardness\\\\win7agent\\\\promo\\\\demo\\\\workspace\\\\he110 txt\")"
+    },
+    {
+        "x":  98,
+        "y":  265,
+        "w":  161,
+        "h":  18,
+        "text":  "YuanAgent 实 拍 测 试"
+    },
+    {
+        "x":  99,
+        "y":  288,
+        "w":  105,
+        "h":  18,
+        "text":  "Orbital Spark"
+    },
+    {
+        "x":  578,
+        "y":  419,
+        "w":  34,
+        "h":  17,
+        "text":  "确 定"
+    }
+]

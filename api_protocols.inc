@@ -29,8 +29,21 @@ static std::string normalizeApiProtocolName(const std::string& value) {
     return "";
 }
 
-static std::string trimEndpointSlashes(const std::string& input) {
-    std::string url = input;
+static void splitEndpointQuery(const std::string& input, std::string& base,
+                               std::string& query) {
+    size_t question = input.find('?');
+    size_t hash = input.find('#');
+    size_t cut = question < hash ? question : hash;
+    if (cut == std::string::npos) { base = input; query.clear(); return; }
+    base = input.substr(0, cut);
+    query.clear();
+    if (question != std::string::npos && (hash == std::string::npos || question < hash)) {
+        size_t end = hash == std::string::npos ? input.size() : hash;
+        query = input.substr(question, end - question);
+    }
+}
+
+static std::string trimEndpointBase(std::string url) {
     size_t scheme = url.find("://");
     size_t rootSlash = scheme == std::string::npos ? std::string::npos
                                                    : url.find('/', scheme + 3);
@@ -39,6 +52,12 @@ static std::string trimEndpointSlashes(const std::string& input) {
         url.erase(url.size() - 1);
     }
     return url;
+}
+
+static std::string trimEndpointSlashes(const std::string& input) {
+    std::string base, query;
+    splitEndpointQuery(input, base, query);
+    return trimEndpointBase(base) + query;
 }
 
 static std::string joinEndpoint(std::string base, const std::string& suffix) {
@@ -95,24 +114,34 @@ static std::string resolveApiProtocol(const std::string& configured, const std::
 }
 
 static std::string normalizeAnthropicEndpoint(const std::string& input) {
-    std::string url = trimEndpointSlashes(input);
+    std::string url, query;
+    splitEndpointQuery(input, url, query);
+    url = trimEndpointBase(url);
     std::string host, path;
     if (!inspectEndpointUrl(url, host, path)) return input;
-    if (endsWith(path, "/messages")) return url;
-    if (path.empty() || path == "/") return joinEndpoint(url, "/v1/messages");
-    if (apiPathHasVersionSegment(path)) return joinEndpoint(url, "/messages");
-    return url;
+    if (endsWith(path, "/messages")) return url + query;
+    if (path.empty() || path == "/") return joinEndpoint(url, "/v1/messages") + query;
+    if (apiPathHasVersionSegment(path)) return joinEndpoint(url, "/messages") + query;
+    return url + query;
 }
 
 static std::string normalizeResponsesEndpoint(const std::string& input) {
-    std::string url = trimEndpointSlashes(input);
+    std::string url, query;
+    splitEndpointQuery(input, url, query);
+    url = trimEndpointBase(url);
+    // A user may leave the protocol selector on Responses while pasting the
+    // Chat Completions endpoint they were already using. Carry the same base
+    // over instead of POSTing a Responses payload to a Chat-only route.
+    const std::string chatSuffix = "/chat/completions";
+    if (endsWith(asciiLower(url), chatSuffix))
+        url.erase(url.size() - chatSuffix.size());
     std::string host, path;
     if (!inspectEndpointUrl(url, host, path)) return input;
-    if (endsWith(path, "/responses")) return url;
-    if (path.empty() || path == "/") return joinEndpoint(url, "/v1/responses");
+    if (endsWith(path, "/responses")) return url + query;
+    if (path.empty() || path == "/") return joinEndpoint(url, "/v1/responses") + query;
     if (apiPathHasVersionSegment(path) || endsWith(path, "/openai"))
-        return joinEndpoint(url, "/responses");
-    return url;
+        return joinEndpoint(url, "/responses") + query;
+    return url + query;
 }
 
 static std::string normalizeApiEndpointForProtocol(const std::string& input,
@@ -133,7 +162,9 @@ static std::string normalizeApiEndpoint(const std::string& input) {
 // to the newly selected protocol. Unknown custom paths are left untouched.
 static std::string adaptApiEndpointForProtocolSwitch(const std::string& input,
                                                       const std::string& configured) {
-    std::string url = trimEndpointSlashes(input);
+    std::string url, query;
+    splitEndpointQuery(input, url, query);
+    url = trimEndpointBase(url);
     if (url.empty()) return url;
     std::string lower = asciiLower(url);
     const char* knownSuffixes[] = {"/chat/completions", "/responses", "/messages"};
@@ -155,7 +186,7 @@ static std::string adaptApiEndpointForProtocolSwitch(const std::string& input,
         }
     }
     if (!recognized) return input;
-    return normalizeApiEndpointForProtocol(url, normalizeApiProtocolName(configured));
+    return normalizeApiEndpointForProtocol(url, normalizeApiProtocolName(configured)) + query;
 }
 
 static std::string urlEncodeComponent(const std::string& value) {
@@ -179,27 +210,29 @@ static std::string buildGeminiEndpoint(const std::string& input, const std::stri
     std::string modelForPath = model;
     if (modelForPath.compare(0, 7, "models/") == 0) modelForPath = modelForPath.substr(7);
     std::string encodedModel = urlEncodeComponent(modelForPath);
-    std::string url = trimEndpointSlashes(input);
+    std::string url, query;
+    splitEndpointQuery(input, url, query);
+    url = trimEndpointBase(url);
     size_t placeholder = 0;
     while ((placeholder = url.find("{model}", placeholder)) != std::string::npos) {
         url.replace(placeholder, 7, encodedModel);
         placeholder += encodedModel.size();
     }
     std::string host, path;
-    if (!inspectEndpointUrl(url, host, path)) return url;
-    if (path.find(":generatecontent") != std::string::npos) return url;
-    if (endsWith(path, "/models")) return url + "/" + encodedModel + ":generateContent";
+    if (!inspectEndpointUrl(url, host, path)) return url + query;
+    if (path.find(":generatecontent") != std::string::npos) return url + query;
+    if (endsWith(path, "/models")) return url + "/" + encodedModel + ":generateContent" + query;
     size_t modelMarker = path.rfind("/models/");
     if (modelMarker != std::string::npos) {
         std::string supplied = path.substr(modelMarker + 8);
         if (!supplied.empty() && supplied.find(':') == std::string::npos)
-            return url + ":generateContent";
-        return url;
+            return url + ":generateContent" + query;
+        return url + query;
     }
-    if (path.empty() || path == "/") return joinEndpoint(url, "/v1beta/models/" + encodedModel + ":generateContent");
+    if (path.empty() || path == "/") return joinEndpoint(url, "/v1beta/models/" + encodedModel + ":generateContent") + query;
     if (apiPathHasVersionSegment(path))
-        return joinEndpoint(url, "/models/" + encodedModel + ":generateContent");
-    return joinEndpoint(url, "/v1beta/models/" + encodedModel + ":generateContent");
+        return joinEndpoint(url, "/models/" + encodedModel + ":generateContent") + query;
+    return joinEndpoint(url, "/v1beta/models/" + encodedModel + ":generateContent") + query;
 }
 
 static std::vector<std::string> jsonArrayValues(const std::string& arrayRaw) {
@@ -279,7 +312,8 @@ static std::string joinTextParts(const std::vector<std::string>& parts, const st
 
 static std::string makeAnthropicRequest(const std::string& model,
                                         const std::vector<Message>& messages,
-                                        const std::string& permissionMode) {
+                                        const std::string& permissionMode,
+                                        bool stream = false) {
     std::string systemText;
     std::vector<std::string> wireMessages;
     std::vector<std::string> pendingToolResults;
@@ -333,6 +367,7 @@ static std::string makeAnthropicRequest(const std::string& model,
     }
     std::ostringstream body;
     body << "{\"model\":\"" << jsonEscape(model) << "\",\"max_tokens\":4096";
+    if (stream) body << ",\"stream\":true";
     if (!systemText.empty()) body << ",\"system\":\"" << jsonEscape(systemText) << "\"";
     body << ",\"messages\":[";
     for (size_t i = 0; i < wireMessages.size(); ++i) {
@@ -398,7 +433,8 @@ static std::string geminiParameters(const std::string& schema) {
 
 static std::string makeGeminiRequest(const std::string& model,
                                      const std::vector<Message>& messages,
-                                     const std::string& permissionMode) {
+                                     const std::string& permissionMode,
+                                     bool stream = false) {
     (void)model; // Gemini takes the model name in the request URL.
     std::vector<std::string> systemParts;
     std::vector<std::pair<std::string, std::string> > callNames;
@@ -460,6 +496,7 @@ static std::string makeGeminiRequest(const std::string& model,
     body << "{";
     if (!systemParts.empty()) body << "\"systemInstruction\":{\"parts\":[{\"text\":\"" <<
         jsonEscape(joinTextParts(systemParts, "\n\n")) << "\"}]},";
+    if (stream) body << "\"generationConfig\":{\"candidateCount\":1},";
     body << "\"contents\":[";
     for (size_t i = 0; i < entries.size(); ++i) {
         if (i) body << ',';
@@ -518,7 +555,8 @@ static bool parseGeminiCompletion(const std::string& response, Completion& resul
 
 static std::string makeResponsesRequest(const std::string& model,
                                         const std::vector<Message>& messages,
-                                        const std::string& permissionMode) {
+                                        const std::string& permissionMode,
+                                        bool stream = false) {
     std::vector<std::string> systemParts;
     std::vector<std::string> items;
     for (size_t i = 0; i < messages.size(); ++i) {
@@ -553,7 +591,8 @@ static std::string makeResponsesRequest(const std::string& model,
         }
     }
     std::ostringstream body;
-    body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":false";
+    body << "{\"model\":\"" << jsonEscape(model) << "\",\"stream\":"
+         << (stream ? "true" : "false");
     if (!systemParts.empty())
         body << ",\"instructions\":\"" << jsonEscape(joinTextParts(systemParts, "\n\n")) << "\"";
     body << ",\"input\":[";
@@ -611,6 +650,15 @@ static bool parseResponsesCompletion(const std::string& response, Completion& re
                 std::string text = stringProperty(summaries[k], "text");
                 if (!text.empty()) thoughts.push_back(text);
             }
+            // Responses can expose raw reasoning text without a summary. Keep
+            // it in the same execution-only reasoning field as summary_text.
+            std::vector<std::string> reasoningParts =
+                jsonArrayValues(rawProperty(item, "content"));
+            for (size_t k = 0; k < reasoningParts.size(); ++k) {
+                if (stringProperty(reasoningParts[k], "type") != "reasoning_text") continue;
+                std::string text = stringProperty(reasoningParts[k], "text");
+                if (!text.empty()) thoughts.push_back(text);
+            }
         }
     }
     result.content = joinTextParts(texts, "\n");
@@ -623,14 +671,51 @@ static bool parseResponsesCompletion(const std::string& response, Completion& re
 static std::string makeProtocolRequest(const std::string& protocol, const std::string& url,
                                        const std::string& model,
                                        const std::vector<Message>& messages,
-                                       const std::string& permissionMode) {
+                                       const std::string& permissionMode,
+                                       bool stream = false) {
     if (protocol == PROTOCOL_ANTHROPIC)
-        return makeAnthropicRequest(model, messages, permissionMode);
+        return makeAnthropicRequest(model, messages, permissionMode, stream);
     if (protocol == PROTOCOL_GEMINI)
-        return makeGeminiRequest(model, messages, permissionMode);
+        return makeGeminiRequest(model, messages, permissionMode, stream);
     if (protocol == PROTOCOL_RESPONSES)
-        return makeResponsesRequest(model, messages, permissionMode);
-    return makeRequest(model, messages, permissionMode, isOfficialDeepSeekEndpoint(url));
+        return makeResponsesRequest(model, messages, permissionMode, stream);
+    return makeRequest(model, messages, permissionMode, isOfficialDeepSeekEndpoint(url), stream);
+}
+
+static std::string protocolStreamingRequestUrl(const std::string& protocol,
+                                               const std::string& url) {
+    if (protocol != PROTOCOL_GEMINI) return url;
+    std::string result = url;
+    size_t queryStart = result.find('?');
+    size_t hash = result.find('#');
+    if (hash != std::string::npos && (queryStart == std::string::npos || hash < queryStart))
+        result.erase(hash);
+    queryStart = result.find('?');
+    std::string base = queryStart == std::string::npos ? result : result.substr(0, queryStart);
+    size_t generate = base.find(":generateContent");
+    if (generate != std::string::npos)
+        base.replace(generate, std::string(":generateContent").size(), ":streamGenerateContent");
+    else if (base.find(":streamGenerateContent") == std::string::npos)
+        return url; // custom Gemini-compatible path: use ordinary response
+    std::string query;
+    if (queryStart != std::string::npos) {
+        std::string existing = result.substr(queryStart + 1);
+        std::string kept;
+        size_t start = 0;
+        while (start <= existing.size()) {
+            size_t end = existing.find('&', start);
+            if (end == std::string::npos) end = existing.size();
+            std::string item = existing.substr(start, end - start);
+            if (asciiLower(item.substr(0, 4)) != "alt=") {
+                if (!kept.empty()) kept += '&';
+                kept += item;
+            }
+            if (end == existing.size()) break;
+            start = end + 1;
+        }
+        query = kept;
+    }
+    return base + "?alt=sse" + (query.empty() ? "" : "&" + query);
 }
 
 static bool parseProtocolCompletion(const std::string& protocol, const std::string& response,
@@ -661,10 +746,12 @@ static std::string protocolExtraHeaders(const std::string& protocol, const std::
 // models a service actually offers. A custom gateway path is retained and
 // receives /models; a bare host receives the provider's usual version prefix.
 static std::string protocolModelsUrl(const std::string& protocol, const std::string& baseUrl) {
-    std::string url = trimEndpointSlashes(baseUrl);
-    if (url.empty()) return url;
+    std::string url, query;
+    splitEndpointQuery(baseUrl, url, query);
+    url = trimEndpointBase(url);
+    if (url.empty()) return url + query;
     std::string host, path;
-    if (!inspectEndpointUrl(url, host, path)) return url;
+    if (!inspectEndpointUrl(url, host, path)) return url + query;
     // Strip a full action endpoint back to its resource base.
     std::string lookup = asciiLower(url);
     const char* actionSuffix = endsWith(path, "/chat/completions") ? "/chat/completions" :
@@ -681,16 +768,16 @@ static std::string protocolModelsUrl(const std::string& protocol, const std::str
         }
     }
     std::string host2, path2;
-    if (!inspectEndpointUrl(url, host2, path2)) return url;
-    if (endsWith(path2, "/models")) return url;
+    if (!inspectEndpointUrl(url, host2, path2)) return url + query;
+    if (endsWith(path2, "/models")) return url + query;
     if (path2.empty() || path2 == "/") {
         if (protocol == PROTOCOL_GEMINI)
-            return joinEndpoint(url, "/v1beta/models");
+            return joinEndpoint(url, "/v1beta/models") + query;
         if (host2 == "api.deepseek.com" || endsWith(host2, ".api.deepseek.com"))
-            return joinEndpoint(url, "/models");
-        return joinEndpoint(url, "/v1/models");
+            return joinEndpoint(url, "/models") + query;
+        return joinEndpoint(url, "/v1/models") + query;
     }
-    return joinEndpoint(url, "/models");
+    return joinEndpoint(url, "/models") + query;
 }
 
 // Accept the common list shapes: OpenAI-style {"data":[{"id":...}]},

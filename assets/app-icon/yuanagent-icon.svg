@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>YuanAgent 应用图标 · Orbital Spark</title>
+  <desc>深靛紫圆角底板、冰蓝渐变四芒星与倾斜轨道。应用内星芒品牌标记的升级版。</desc>
+  <defs>
+    <!-- 底板：深靛紫到近黑的宇宙感渐变 -->
+    <linearGradient id="tileFill" x1="160" y1="100" x2="880" y2="950" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2B236E"/>
+      <stop offset="0.42" stop-color="#171437"/>
+      <stop offset="0.78" stop-color="#0C0A24"/>
+      <stop offset="1" stop-color="#070716"/>
+    </linearGradient>
+    <radialGradient id="auroraViolet" cx="28%" cy="20%" r="76%">
+      <stop offset="0" stop-color="#6D78FF" stop-opacity="0.62"/>
+      <stop offset="0.5" stop-color="#5456E0" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#5456E0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auroraCyan" cx="86%" cy="88%" r="64%">
+      <stop offset="0" stop-color="#1FB7F0" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#2A81D8" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#2A81D8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tileVignette" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.45" stop-color="#02030D" stop-opacity="0"/>
+      <stop offset="1" stop-color="#02030D" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="tileRim" x1="100" y1="60" x2="900" y2="980" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D8EEFF" stop-opacity="0.62"/>
+      <stop offset="0.36" stop-color="#8FB8FF" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#6B67F2" stop-opacity="0.20"/>
+    </linearGradient>
+
+    <!-- 四芒星：与界面内星芒同构，但改为优美的内凹曲线 -->
+    <path id="spark" d="M512 182 C540 484 540 484 842 512 C540 540 540 540 512 842 C484 540 484 540 182 512 C484 484 484 484 512 182 Z"/>
+    <linearGradient id="sparkIce" x1="226" y1="168" x2="790" y2="866" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.2" stop-color="#E9FBFF"/>
+      <stop offset="0.42" stop-color="#BCEBFF"/>
+      <stop offset="0.58" stop-color="#A3D0FF"/>
+      <stop offset="0.77" stop-color="#8F9FFF"/>
+      <stop offset="1" stop-color="#876BF5"/>
+    </linearGradient>
+    <radialGradient id="sparkCore" cx="490" cy="474" r="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="0.4" stop-color="#E9FAFF" stop-opacity="0.52"/>
+      <stop offset="1" stop-color="#C7ECFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 轨道 -->
+    <linearGradient id="orbitStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0" stop-color="#E6FAFF" stop-opacity="0.96"/>
+      <stop offset="0.35" stop-color="#9FDEFF" stop-opacity="0.80"/>
+      <stop offset="0.7" stop-color="#7D97FF" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#7A62FF" stop-opacity="0.14"/>
+    </linearGradient>
+    <radialGradient id="cometFill" cx="38%" cy="34%" r="72%">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#C6F5FF"/>
+      <stop offset="1" stop-color="#62D3FF"/>
+    </radialGradient>
+
+    <filter id="starBloom" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="46"/>
+    </filter>
+    <filter id="orbitSoft" x="-40%" y="-80%" width="180%" height="260%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <filter id="cometBloom" x="-300%" y="-300%" width="700%" height="700%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+
+    <clipPath id="tileClip">
+      <rect x="44" y="44" width="936" height="936" rx="230"/>
+    </clipPath>
+  </defs>
+
+  <!-- 圆角底板 -->
+  <g clip-path="url(#tileClip)">
+    <rect x="44" y="44" width="936" height="936" rx="230" fill="url(#tileFill)"/>
+    <rect x="44" y="44" width="936" height="936" fill="url(#auroraViolet)"/>
+    <rect x="44" y="44" width="936" height="936" fill="url(#auroraCyan)"/>
+    <rect x="44" y="44" width="936" height="936" fill="url(#tileVignette)"/>
+
+    <!-- 星芒背后的蓝色辉光 -->
+    <use href="#spark" fill="#657DFF" opacity="0.82" filter="url(#starBloom)"/>
+
+    <!-- 倾斜轨道：从星芒背后穿过 -->
+    <g transform="rotate(-24 512 512)" fill="none">
+      <ellipse cx="512" cy="512" rx="348" ry="146" stroke="url(#orbitStroke)" stroke-width="34" opacity="0.36" filter="url(#orbitSoft)"/>
+      <ellipse cx="512" cy="512" rx="348" ry="146" stroke="url(#orbitStroke)" stroke-width="24" stroke-linecap="round"/>
+      <!-- 轨道上的“行动粒子” -->
+      <circle cx="778.6" cy="418.1" r="48" fill="#79DEFF" opacity="0.48" filter="url(#cometBloom)"/>
+      <circle cx="778.6" cy="418.1" r="24" fill="url(#cometFill)"/>
+      <circle cx="771.8" cy="410.8" r="7.5" fill="#FFFFFF" opacity="0.9"/>
+    </g>
+
+    <!-- 主星芒：冰蓝渐变 + 中心高光 -->
+    <use href="#spark" fill="url(#sparkIce)"/>
+    <use href="#spark" fill="url(#sparkCore)"/>
+    <use href="#spark" fill="none" stroke="#F0FAFF" stroke-opacity="0.30" stroke-width="5" stroke-linejoin="round"/>
+  </g>
+
+  <!-- 内描边高光，让图标在深色底上也轮廓清晰 -->
+  <rect x="51" y="51" width="922" height="922" rx="224" fill="none" stroke="url(#tileRim)" stroke-width="7"/>
+</svg>

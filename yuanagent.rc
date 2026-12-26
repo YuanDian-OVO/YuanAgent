@@ -1,0 +1,10 @@
+#include <windows.h>
+#include "resource.h"
+
+// Orbital Spark: the executable's first icon group is also what Explorer,
+// shortcuts and taskbar pins show for YuanAgent.exe.
+IDI_YUANAGENT_APP ICON "assets/app-icon/yuanagent-icon.ico"
+
+// GDI+ decodes this PNG from the executable's own resources, so the in-app
+// brand mark stays in sync with the shell icon without shipping loose files.
+IDR_YUANAGENT_BRAND RCDATA "assets/app-icon/png/yuanagent-icon-256.png"
