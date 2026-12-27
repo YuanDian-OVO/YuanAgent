@@ -1596,13 +1596,16 @@ struct WorkerData {
     std::string liveToolDraft;
     std::vector<LiveToolState> liveTools;
     std::string contextNotice;
+    std::string undoTitle;
+    std::wstring undoNotice;
+    bool undoWarning;
     HttpCancelState httpCancel;
 
     WorkerData() : owner(NULL), toolCount(0), ok(false), stopped(false),
                    liveRevision(0), liveToolsRevision(0), liveStartedMs(0),
                    liveStreamBytes(0), liveStreamEvents(0), liveTextChars(0),
                    liveContentChars(0), liveReasoningChars(0),
-                   liveTurn(0) {
+                   liveTurn(0), undoWarning(false) {
         InitializeCriticalSection(&liveLock);
     }
     ~WorkerData() {
@@ -2395,9 +2398,11 @@ static std::string searchFiles(const std::string& root, const std::string& query
     return result;
 }
 
+#include "file_history.inc"
 #include "agent_capabilities.inc"
 
-static std::string executeTool(const ToolCall& call, const AgentPolicy& policy) {
+static std::string executeTool(const ToolCall& call, const AgentPolicy& policy,
+                               AgentFileUndoTransaction* undo = NULL) {
     std::vector<std::pair<std::string, std::string> > values;
     std::vector<bool> stringTypes;
     if (!parseStringObject(call.arguments, values, &stringTypes))
@@ -2443,7 +2448,13 @@ static std::string executeTool(const ToolCall& call, const AgentPolicy& policy) 
         }
         if (!resolvePolicyPath(policy, fieldValue(values, "path"), true, false, resolved, error))
             return "Permission denied or invalid path: " + error;
-        return writeLocalFile(utf8FromWide(resolved), fieldValue(values, "content"));
+        AgentFileUndoAction undoAction;
+        std::string undoError;
+        if (!agentFileUndoPrepare(undo, "write_file", &resolved, 1, undoAction, undoError))
+            return "Error: file was not changed because the undo backup could not be created: " + undoError;
+        std::string result = writeLocalFile(utf8FromWide(resolved), fieldValue(values, "content"));
+        agentFileUndoFinish(undo, undoAction, result);
+        return result;
     }
     if (call.name == "list_directory") {
         std::string requested = fieldValue(values, "path");
@@ -2470,21 +2481,21 @@ static std::string executeTool(const ToolCall& call, const AgentPolicy& policy) 
             if (!capBooleanValue(fieldValue(values, "replace_all"), false, flag))
                 return "Error: replace_all must be \"true\" or \"false\".";
             return capEditFile(policy, fieldValue(values, "path"), fieldValue(values, "old_text"),
-                               fieldValue(values, "new_text"), flag);
+                               fieldValue(values, "new_text"), flag, undo);
         }
         if (call.name == "copy_file" || call.name == "move_file") {
             if (!capBooleanValue(fieldValue(values, "overwrite"), false, flag))
                 return "Error: overwrite must be \"true\" or \"false\".";
             return capCopyMoveFile(policy, fieldValue(values, "source"),
                                    fieldValue(values, "destination"),
-                                   call.name == "move_file", flag);
+                                   call.name == "move_file", flag, undo);
         }
         if (call.name == "delete_path") {
             if (!capBooleanValue(fieldValue(values, "recursive"), false, flag))
                 return "Error: recursive must be \"true\" or \"false\".";
-            return capDeletePath(policy, fieldValue(values, "path"), flag);
+            return capDeletePath(policy, fieldValue(values, "path"), flag, undo);
         }
-        return capMakeDirectory(policy, fieldValue(values, "path"));
+        return capMakeDirectory(policy, fieldValue(values, "path"), undo);
     }
     if (call.name == "start_process" || call.name == "get_process" ||
         call.name == "list_processes" || call.name == "stop_process" ||
@@ -2975,6 +2986,9 @@ static DWORD WINAPI requestThread(LPVOID parameter) {
     data->error.clear();
     AgentStreamPreview uncommittedPreview;
     bool hasUncommittedPreview = false;
+    AgentFileUndoTransaction fileUndo;
+    agentFileUndoBegin(fileUndo, agentFileUndoDefaultRoot(), toWide(data->undoTitle),
+                       data->workspace);
     for (int turn = 0; turn < 8; ++turn) {
         if (agentStopRequested(data)) {
             data->stopped = true;
@@ -3046,7 +3060,7 @@ static DWORD WINAPI requestThread(LPVOID parameter) {
             }
             size_t liveIndex = agentLiveToolBegin(data, completion.calls[i]);
             DWORD started = GetTickCount();
-            std::string result = executeTool(completion.calls[i], policy);
+            std::string result = executeTool(completion.calls[i], policy, &fileUndo);
             agentLiveToolFinish(data, liveIndex, result, GetTickCount() - started);
             data->messages.push_back(Message{"tool", result,
                 "{\"role\":\"tool\",\"tool_call_id\":\"" +
@@ -3079,6 +3093,7 @@ static DWORD WINAPI requestThread(LPVOID parameter) {
         // final assistant answer was produced. This is not a Windows error.
         data->error.kind = AGENT_ERROR_TOOL_LIMIT;
     }
+    agentFileUndoCommit(fileUndo, data->undoNotice, data->undoWarning);
     HWND owner = data->owner;
     if (!owner || !PostMessageW(owner, WM_AGENT_DONE, 0, (LPARAM)data)) {
         delete data;
@@ -3115,6 +3130,19 @@ static void sendCurrent() {
     uiPersistSessions(false);
     WorkerData* data = new WorkerData;
     data->messages = gMessages;
+    std::wstring undoLabel = L"当前任务";
+    if (gCurrentSession >= 0 && gCurrentSession < (int)gSessions.size())
+        undoLabel = toWide(gSessions[gCurrentSession].name);
+    undoLabel += L" · ";
+    size_t undoChars = 0;
+    for (size_t i = 0; i < wideText.size() && undoChars < 36; ++i) {
+        wchar_t c = wideText[i];
+        if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+        undoLabel += c;
+        ++undoChars;
+    }
+    if (wideText.size() > undoChars) undoLabel += L"…";
+    data->undoTitle = utf8FromWide(undoLabel);
     if (gCurrentSession >= 0 && gCurrentSession < (int)gSessions.size()) {
         data->workspace = gSessions[gCurrentSession].workspace;
         data->permission = gSessions[gCurrentSession].permission;

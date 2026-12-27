@@ -115,7 +115,8 @@ static const size_t CAP_FILE_BYTES = 8u * 1024u * 1024u;
 
 static std::string capEditFile(const AgentPolicy& policy, const std::string& requested,
                                const std::string& oldText, const std::string& newText,
-                               bool replaceAll) {
+                               bool replaceAll,
+                               AgentFileUndoTransaction* undo = NULL) {
     std::wstring path;
     std::string error;
     if (!resolvePolicyPath(policy, requested, true, true, path, error))
@@ -164,14 +165,25 @@ static std::string capEditFile(const AgentPolicy& policy, const std::string& req
         if (!replaceAll) break;
     }
     updated.append(bytes, copied, std::string::npos);
-    if (!capWriteBytes(path, updated, false, error)) return "Error: " + error;
+    AgentFileUndoAction undoAction;
+    std::string undoError;
+    if (!agentFileUndoPrepare(undo, "edit_file", &path, 1, undoAction, undoError))
+        return "Error: file was not changed because the undo backup could not be created: " + undoError;
+    if (!capWriteBytes(path, updated, false, error)) {
+        std::string failure = "Error: " + error;
+        agentFileUndoFinish(undo, undoAction, failure);
+        return failure;
+    }
     std::ostringstream out;
     out << "Edited " << utf8FromWide(path) << ": replaced " << count << " occurrence(s).";
-    return out.str();
+    std::string result = out.str();
+    agentFileUndoFinish(undo, undoAction, result);
+    return result;
 }
 
 static std::string capCopyMoveFile(const AgentPolicy& policy, const std::string& source,
-                                   const std::string& destination, bool move, bool overwrite) {
+                                   const std::string& destination, bool move, bool overwrite,
+                                   AgentFileUndoTransaction* undo = NULL) {
     std::wstring src, dst;
     std::string error;
     if (!resolvePolicyPath(policy, source, true, true, src, error))
@@ -185,6 +197,12 @@ static std::string capCopyMoveFile(const AgentPolicy& policy, const std::string&
         return "Error: " + capError("Cannot inspect source", GetLastError());
     if ((attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT))
         return "Error: this tool copies or moves files, not directories. Use run_command only if a directory operation is explicitly intended.";
+    AgentFileUndoAction undoAction;
+    std::string undoError;
+    std::wstring undoPaths[2] = {src, dst};
+    if (!agentFileUndoPrepare(undo, move ? "move_file" : "copy_file", undoPaths, 2,
+                              undoAction, undoError))
+        return "Error: the file was not changed because the undo backup could not be created: " + undoError;
     BOOL ok;
     if (move) {
         DWORD flags = MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH;
@@ -195,11 +213,15 @@ static std::string capCopyMoveFile(const AgentPolicy& policy, const std::string&
     }
     if (!ok) {
         DWORD code = GetLastError();
-        return "Error: " + capError(move ? "Cannot move file" : "Cannot copy file", code) +
+        std::string failure = "Error: " + capError(move ? "Cannot move file" : "Cannot copy file", code) +
                " The destination may already exist (set overwrite to \"true\" to replace a file).";
+        agentFileUndoFinish(undo, undoAction, failure);
+        return failure;
     }
-    return std::string(move ? "Moved " : "Copied ") + utf8FromWide(src) +
+    std::string result = std::string(move ? "Moved " : "Copied ") + utf8FromWide(src) +
            (move ? " -> " : " to ") + utf8FromWide(dst) + ".";
+    agentFileUndoFinish(undo, undoAction, result);
+    return result;
 }
 
 static bool capCreateDirectoryTree(const std::wstring& path, std::string& error) {
@@ -268,7 +290,8 @@ static bool capBooleanValue(const std::string& text, bool defaultValue, bool& va
     return false;
 }
 
-static std::string capMakeDirectory(const AgentPolicy& policy, const std::string& requested) {
+static std::string capMakeDirectory(const AgentPolicy& policy, const std::string& requested,
+                                    AgentFileUndoTransaction* undo = NULL) {
     std::wstring path;
     std::string error;
     if (!resolvePolicyPath(policy, requested, true, false, path, error))
@@ -278,8 +301,36 @@ static std::string capMakeDirectory(const AgentPolicy& policy, const std::string
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) return "Directory already exists: " + utf8FromWide(path);
         return "Error: a file with this name already exists.";
     }
-    if (!capCreateDirectoryTree(path, error)) return "Error: " + error;
-    return "Created directory " + utf8FromWide(path) + ".";
+    DWORD inspectCode = GetLastError();
+    if (inspectCode != ERROR_FILE_NOT_FOUND && inspectCode != ERROR_PATH_NOT_FOUND)
+        return "Error: " + capError("Cannot inspect directory", inspectCode);
+    // capCreateDirectoryTree also creates missing ancestors.  Back up the
+    // highest missing ancestor so undo removes every directory this call adds.
+    std::wstring affected = path;
+    for (;;) {
+        size_t slash = affected.find_last_of(L"\\/");
+        if (slash == std::wstring::npos || slash == 0) break;
+        std::wstring parent = affected.substr(0, slash);
+        if (parent.size() == 2 && parent[1] == L':') parent += L"\\";
+        DWORD parentAttrs = GetFileAttributesW(parent.c_str());
+        if (parentAttrs != INVALID_FILE_ATTRIBUTES) break;
+        DWORD code = GetLastError();
+        if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) break;
+        affected = parent;
+        if (affected.size() == 3 && affected[1] == L':' && affected[2] == L'\\') break;
+    }
+    AgentFileUndoAction undoAction;
+    std::string undoError;
+    if (!agentFileUndoPrepare(undo, "create_directory", &affected, 1, undoAction, undoError))
+        return "Error: the directory was not created because the undo backup could not be created: " + undoError;
+    if (!capCreateDirectoryTree(path, error)) {
+        std::string failure = "Error: " + error;
+        agentFileUndoFinish(undo, undoAction, failure);
+        return failure;
+    }
+    std::string result = "Created directory " + utf8FromWide(path) + ".";
+    agentFileUndoFinish(undo, undoAction, result);
+    return result;
 }
 
 static bool capRemoveTree(const std::wstring& path, int depth, std::string& error,
@@ -351,7 +402,8 @@ static bool capRemoveTree(const std::wstring& path, int depth, std::string& erro
 }
 
 static std::string capDeletePath(const AgentPolicy& policy, const std::string& requested,
-                                 bool recursive) {
+                                 bool recursive,
+                                 AgentFileUndoTransaction* undo = NULL) {
     std::wstring path;
     std::string error;
     if (!resolvePolicyPath(policy, requested, true, true, path, error))
@@ -363,35 +415,56 @@ static std::string capDeletePath(const AgentPolicy& policy, const std::string& r
         return "Error: " + capError("Cannot inspect path", GetLastError());
     bool directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
     unsigned long long removed = 0;
+    AgentFileUndoAction undoAction;
+    std::string undoError;
+    if (!agentFileUndoPrepare(undo, "delete_path", &path, 1, undoAction, undoError))
+        return "Error: nothing was deleted because the undo backup could not be created: " + undoError;
     if (directory && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
         if (recursive) {
-            if (!capRemoveTree(path, 0, error, removed))
-                return "Error: " + error + " Some entries may already have been removed.";
-            if (!RemoveDirectoryW(path.c_str()))
-                return "Error: " + capError("Cannot remove directory", GetLastError()) +
+            if (!capRemoveTree(path, 0, error, removed)) {
+                std::string failure = "Error: " + error + " Some entries may already have been removed.";
+                agentFileUndoFinish(undo, undoAction, failure);
+                return failure;
+            }
+            if (!RemoveDirectoryW(path.c_str())) {
+                std::string failure = "Error: " + capError("Cannot remove directory", GetLastError()) +
                        " Some entries may already have been removed.";
+                agentFileUndoFinish(undo, undoAction, failure);
+                return failure;
+            }
         } else {
             if (!RemoveDirectoryW(path.c_str())) {
                 DWORD code = GetLastError();
-                return "Error: " + capError("Cannot remove directory (it may not be empty; set recursive to \"true\" to delete its contents)", code) +
+                std::string failure = "Error: " + capError("Cannot remove directory (it may not be empty; set recursive to \"true\" to delete its contents)", code) +
                        " Nothing was removed.";
+                agentFileUndoFinish(undo, undoAction, failure);
+                return failure;
             }
         }
         ++removed;
     } else {
         if (attrs & FILE_ATTRIBUTE_READONLY) {
-            if (!SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY))
-                return "Error: " + capError("Cannot clear read-only attribute", GetLastError());
+            if (!SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY)) {
+                std::string failure = "Error: " + capError("Cannot clear read-only attribute", GetLastError());
+                agentFileUndoFinish(undo, undoAction, failure);
+                return failure;
+            }
         }
         BOOL ok = directory ? RemoveDirectoryW(path.c_str()) : DeleteFileW(path.c_str());
-        if (!ok) return "Error: " + capError("Cannot delete path", GetLastError());
+        if (!ok) {
+            std::string failure = "Error: " + capError("Cannot delete path", GetLastError());
+            agentFileUndoFinish(undo, undoAction, failure);
+            return failure;
+        }
         removed = 1;
     }
     std::ostringstream out;
     out << "Deleted " << (directory ? "directory" : "file") << " " << utf8FromWide(path);
     if (recursive && directory) out << " and its contents (" << removed << " entries total)";
     out << ". Deletion is permanent and does not use the Recycle Bin.";
-    return out.str();
+    std::string result = out.str();
+    agentFileUndoFinish(undo, undoAction, result);
+    return result;
 }
 
 // ---- Background processes -------------------------------------------------

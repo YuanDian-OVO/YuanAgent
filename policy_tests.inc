@@ -81,6 +81,7 @@ static bool testToolDefines(const std::string& definitions, const std::string& n
 }
 
 #include "protocol_tests.inc"
+#include "file_history_tests.inc"
 
 // Opt-in loopback integration check, run alongside the local mock server.
 // The ordinary offline suite does not need a listening socket.
@@ -666,6 +667,7 @@ int main(int argc, char** argv) {
     policyCheck(beginsWith(result, "Launched ") && launchedMarker,
                 "launch_application starts an executable in the requested working directory");
 
+    runFileHistoryChecks(root, full);
     // Best-effort cleanup. Remove the junction itself without recursing into its target.
     if (linkCreated) RemoveDirectoryW(link.c_str());
     std::string capabilityCleanupError;

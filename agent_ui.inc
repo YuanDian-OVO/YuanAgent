@@ -75,6 +75,7 @@ static const int ID_SESSION_EXPORT_MD = 1075;
 static const int ID_SESSION_EXPORT_JSON = 1076;
 static const int ID_SESSION_EXPORT_CANCEL = 1077;
 static const int ID_SESSION_SEARCH_EDIT = 1078;
+static const int ID_FILE_UNDO = 1079;
 static const int ID_SESSION_SEARCH_RESULT_BASE = 6000;
 static const int ID_REASONING_BASE = 8000;
 static const int ID_MODEL_OPTION_BASE = 4000;
@@ -109,6 +110,13 @@ struct UiApiEditState {
 static std::vector<UiApiEditState> gApiEditStates;
 static int gApiEditIndex = -1;
 static bool gApiDeleteAll = false;
+static AgentFileUndoTxnInfo gUndoInfo;
+static bool gUndoFound = false;
+static void uiRefreshUndoInfo() {
+    std::string error;
+    gUndoFound = agentFileUndoLatest(agentFileUndoDefaultRoot(), gUndoInfo, error);
+    if (!gUndoFound) gUndoInfo = AgentFileUndoTxnInfo();
+}
 enum UiModelFetchPurpose {
     UI_FETCH_MENU = 0, UI_FETCH_SETTINGS_MODELS = 1, UI_FETCH_SETTINGS_TEST = 2
 };
@@ -383,7 +391,7 @@ struct UiLayout {
     RectF newChat;
     RectF sessionLabel, sessions, footer;
     RectF title, subtitle;
-    RectF btnSearch, btnTools, btnCopy, btnClear, btnMin, btnMax, btnClose;
+    RectF btnUndo, btnSearch, btnTools, btnCopy, btnClear, btnMin, btnMax, btnClose;
     RectF workspaceLabel, policyLabel;
     RectF policyBar, btnModel, btnWorkspace, btnPermission;
     RectF workspaceMenu, wsChoose, wsDefault;
@@ -470,17 +478,18 @@ static UiLayout uiMakeLayout(int w, int h) {
     const float pad = 32;
     const float x = L.sideW + pad;
     const float cw = w - L.sideW - pad * 2;
-    // Keep the four action pills clear of three native-style window buttons.
+    // Keep the action pills clear of three native-style window buttons.
     float ax = (float)w - 138;
     L.btnClear = RectF(ax - 54, 18, 54, 32);
     L.btnCopy = RectF(L.btnClear.X - 6 - 54, 18, 54, 32);
     L.btnTools = RectF(L.btnCopy.X - 6 - 72, 18, 72, 32);
     L.btnSearch = RectF(L.btnTools.X - 6 - 88, 18, 88, 32);
+    L.btnUndo = RectF(L.btnSearch.X - 6 - 54, 18, 54, 32);
     L.btnMin = RectF(w - 124, 14, 32, 32);
     L.btnMax = RectF(w - 86, 14, 32, 32);
     L.btnClose = RectF(w - 48, 14, 32, 32);
-    L.title = RectF(x, 14, L.btnSearch.X - x - 18, 30);
-    L.subtitle = RectF(x + 1, 42, L.btnSearch.X - x - 18, 18);
+    L.title = RectF(x, 14, std::max(20.0f, L.btnUndo.X - x - 18), 30);
+    L.subtitle = RectF(x + 1, 42, std::max(20.0f, L.btnUndo.X - x - 18), 18);
 
     L.policyBar = RectF(x, h - 163, cw, 28);
     float modelW = 168;
@@ -1157,6 +1166,7 @@ static void uiPaintHeader(Graphics& g, const UiLayout& L) {
                StringAlignmentNear, StringAlignmentCenter, true);
     uiStrokeLine(g, L.main.X, 67.5f, (float)L.w, 67.5f, U_BORDER);
 
+    uiPaintActionButton(g, L.btnUndo, L"撤销", ID_FILE_UNDO, false, gBusy || !gUndoFound);
     uiPaintActionButton(g, L.btnSearch, L"搜索文件", ID_SEARCH, gSearchOpen, gBusy);
     uiPaintActionButton(g, L.btnTools, L"工具记录", ID_TOOL_LOG, false, false);
     uiPaintActionButton(g, L.btnCopy, L"复制", ID_COPY, false, gLastAnswer.empty());
@@ -2401,6 +2411,7 @@ static int uiHitTest(const UiLayout& L, float fx, float fy) {
     if (uiInRect(L.btnClose, fx, fy)) return ID_CLOSE;
     if (uiInRect(L.btnMax, fx, fy)) return ID_MAXIMIZE;
     if (uiInRect(L.btnMin, fx, fy)) return ID_MINIMIZE;
+    if (!gBusy && gUndoFound && uiInRect(L.btnUndo, fx, fy)) return ID_FILE_UNDO;
     if (uiInRect(L.btnSearch, fx, fy)) return ID_SEARCH;
     if (uiInRect(L.btnTools, fx, fy)) return ID_TOOL_LOG;
     if (uiInRect(L.btnCopy, fx, fy)) return ID_COPY;
@@ -3227,6 +3238,41 @@ static void uiExecuteAction(int id) {
         copyLastAnswer();
         return;
     }
+    if (id == ID_FILE_UNDO) {
+        if (gBusy || !gUndoFound) return;
+        AgentFileUndoTxnInfo pending = gUndoInfo;
+        std::wstring question = L"撤销最近一次文件改动？\r\n\r\n" + pending.title +
+            L"\r\n共 " + std::to_wstring(pending.actions) + L" 项改动。\r\n\r\n" +
+            L"只回退这些由本机文件工具完成的改动；如果文件之后又被修改，将停止撤销并保留现场。";
+        if (MessageBoxW(gWindow, question.c_str(), L"YuanAgent · 撤销文件改动",
+                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+            SetFocus(gInput);
+            return;
+        }
+        std::wstring notice;
+        std::string error;
+        bool restored = agentFileUndoApply(agentFileUndoDefaultRoot(), pending.id, notice, error);
+        uiRefreshUndoInfo();
+        if (restored) {
+            setStatus(notice);
+            SetFocus(gInput);
+            InvalidateRect(gWindow, NULL, FALSE);
+            return;
+        }
+        if (error.compare(0, 9, "CONFLICT:") == 0) {
+            std::wstring path = toWide(error.substr(9));
+            std::wstring conflict = L"无法撤销：以下文件在备份之后又被修改，当前内容保持不变。\r\n\r\n" + path;
+            setStatus(L"无法撤销 · 文件已有新改动，当前内容保持不变", true);
+            MessageBoxW(gWindow, conflict.c_str(), L"YuanAgent · 撤销冲突", MB_OK | MB_ICONWARNING);
+        } else {
+            setStatus(L"撤销未完成 · " + toWide(error), true);
+            MessageBoxW(gWindow, (L"撤销未完成：\r\n\r\n" + toWide(error)).c_str(),
+                        L"YuanAgent · 撤销文件改动", MB_OK | MB_ICONWARNING);
+        }
+        SetFocus(gInput);
+        InvalidateRect(gWindow, NULL, FALSE);
+        return;
+    }
     if (id == ID_SEARCH) {
         if (gBusy) return;
         gSearchOpen = !gSearchOpen;
@@ -3788,6 +3834,7 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
             DragAcceptFiles(window, TRUE);
             uiLayoutControls(window);
             uiInitializeSessions();
+            uiRefreshUndoInfo();
             if (gSessions.empty()) createSession();
             return 0;
         }
@@ -4065,6 +4112,18 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
                 gStickToBottom = true;
                 setStatus(agentErrorSummary(data->error, false), true);
                 uiPersistSessions(false);
+            }
+            uiRefreshUndoInfo();
+            if (!data->undoNotice.empty()) {
+                if (data->undoWarning) {
+                    setStatus(data->undoNotice, true);
+                    MessageBoxW(window, data->undoNotice.c_str(), L"YuanAgent · 撤销提示",
+                                MB_OK | MB_ICONWARNING);
+                } else {
+                    std::wstring existing = gStatusText;
+                    setStatus(existing.empty() ? data->undoNotice
+                                               : existing + L" · " + data->undoNotice);
+                }
             }
             delete data;
             agentWorkerReleased(window);
