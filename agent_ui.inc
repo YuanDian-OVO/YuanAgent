@@ -11,10 +11,14 @@ static bool uiSettingsFetchBusy();
 static bool uiApiBusy();
 static void uiToggleMaximize();
 static void uiToggleFullscreen();
+static std::wstring uiPolicyWorkspace();
+static std::string uiPolicyPermission();
+static Color uiPermissionAccent(const std::string& mode);
 static bool gFullscreen = false;
 static bool gClosePending = false;
 static bool gSessionSearchOpen = false;
 static bool gSessionExportOpen = false;
+static bool gToolLogOpen = false;
 static LONG_PTR gWindowedStyle = 0;
 static RECT gWindowedRect = {0, 0, 0, 0};
 static bool gWasMaximizedBeforeFullscreen = false;
@@ -76,14 +80,23 @@ static const int ID_SESSION_EXPORT_JSON = 1076;
 static const int ID_SESSION_EXPORT_CANCEL = 1077;
 static const int ID_SESSION_SEARCH_EDIT = 1078;
 static const int ID_FILE_UNDO = 1079;
+static const int ID_COMPOSER_ATTACH = 1080;
+static const int ID_UNDO_CANCEL = 1081;
+static const int ID_UNDO_CONFIRM = 1082;
+static const int ID_UNDO_CLOSE = 1083;
 static const int ID_SESSION_SEARCH_RESULT_BASE = 6000;
 static const int ID_REASONING_BASE = 8000;
+static const int ID_MESSAGE_COPY_BASE = 9000;
 static const int ID_MODEL_OPTION_BASE = 4000;
 static const int ID_MODEL_MANAGE = 4600;
 static const int ID_API_PROFILE_BASE = 5000;
 static const int ID_FILE_REF_BASE = 5200;
+static const int ID_TOOL_LOG_CLOSE = 6200;
+static const int ID_TOOL_LOG_ROW_BASE = 6300;
 struct UiReasoningHit { float x, y, w, h; size_t messageIndex; };
 static std::vector<UiReasoningHit> gReasoningHits;
+struct UiChatCopyHit { float x, y, w, h; size_t messageIndex; };
+static std::vector<UiChatCopyHit> gChatCopyHits;
 enum UiPolicyMenu { UI_MENU_NONE = 0, UI_MENU_WORKSPACE = 1, UI_MENU_PERMISSION = 2,
                     UI_MENU_MODEL = 3 };
 static int gOpenPolicyMenu = UI_MENU_NONE;
@@ -111,11 +124,26 @@ static std::vector<UiApiEditState> gApiEditStates;
 static int gApiEditIndex = -1;
 static bool gApiDeleteAll = false;
 static AgentFileUndoTxnInfo gUndoInfo;
+static AgentFileUndoDetails gUndoDetails;
+static std::wstring gUndoInspectError;
 static bool gUndoFound = false;
+static bool gUndoUndoneShown = false;
+static bool gUndoModalOpen = false;
+static bool gUndoModalConflict = false;
+static std::wstring gUndoModalError;
 static void uiRefreshUndoInfo() {
     std::string error;
+    gUndoUndoneShown = false;
     gUndoFound = agentFileUndoLatest(agentFileUndoDefaultRoot(), gUndoInfo, error);
-    if (!gUndoFound) gUndoInfo = AgentFileUndoTxnInfo();
+    gUndoDetails = AgentFileUndoDetails();
+    gUndoInspectError.clear();
+    if (!gUndoFound) {
+        gUndoInfo = AgentFileUndoTxnInfo();
+        return;
+    }
+    if (!agentFileUndoInspect(agentFileUndoDefaultRoot(), gUndoInfo.id,
+                              gUndoDetails, error))
+        gUndoInspectError = toWide(error);
 }
 enum UiModelFetchPurpose {
     UI_FETCH_MENU = 0, UI_FETCH_SETTINGS_MODELS = 1, UI_FETCH_SETTINGS_TEST = 2
@@ -392,6 +420,7 @@ struct UiLayout {
     RectF sessionLabel, sessions, footer;
     RectF title, subtitle;
     RectF btnUndo, btnSearch, btnTools, btnCopy, btnClear, btnMin, btnMax, btnClose;
+    RectF btnChanges, btnExport, btnAttach;
     RectF workspaceLabel, policyLabel;
     RectF policyBar, btnModel, btnWorkspace, btnPermission;
     RectF workspaceMenu, wsChoose, wsDefault;
@@ -414,12 +443,18 @@ struct UiLayout {
     int sessionSearchRowCount;
     RectF sessionExportModal, sessionExportClose, sessionExportSummary;
     RectF sessionExportMarkdown, sessionExportJson, sessionExportCancel;
+    RectF undoModal, undoClose, undoCancel, undoConfirm;
+    RectF toolLogModal, toolLogClose, toolLogList, toolLogListRows;
+    RectF toolLogDetail, toolLogDetailBody;
+    int toolLogVisibleRows;
+    float toolLogRowPitch;
 };
 
 static void uiFileRefComputeRows(const UiLayout& L, int count);
 static void uiPaintActionButton(Graphics& g, const RectF& r, const std::wstring& label,
                                  int id, bool active, bool disabled);
 static int uiSessionHitTest(const UiLayout& L, float fx, float fy);
+static int uiToolLogHitTest(const UiLayout& L, float fx, float fy);
 
 static std::string uiProfileLabel(const AgentApiProfile& profile, int index) {
     std::string name = profile.name;
@@ -463,42 +498,59 @@ static UiLayout uiMakeLayout(int w, int h) {
     L.sideW = w < 1000 ? 232.0f : 252.0f;
     L.sidebar = RectF(0, 0, L.sideW, (float)h);
     L.main = RectF(L.sideW, 0, w - L.sideW, (float)h);
-    L.brandIcon = RectF(22, 22, 36, 36);
-    L.brandTitle = RectF(68, 18, L.sideW - 84, 28);
-    L.brandSub = RectF(69, 45, L.sideW - 84, 16);
-    L.newChat = RectF(16, 88, L.sideW - 32, 44);
-    const float toolGap = 8;
-    const float toolW = (L.sideW - 32 - toolGap) * 0.5f;
-    L.sessionSearchButton = RectF(16, 141, toolW, 32);
-    L.sessionExportButton = RectF(16 + toolW + toolGap, 141, toolW, 32);
-    L.sessionLabel = RectF(24, 182, L.sideW - 48, 20);
-    L.sessions = RectF(12, 208, L.sideW - 24, h - 208 - 96);
-    L.footer = RectF(16, h - 78, L.sideW - 32, 56);
+    L.brandIcon = RectF(22, 22, 34, 34);
+    L.brandTitle = RectF(68, 21, L.sideW - 84, 28);
+    L.brandSub = RectF(69, 46, L.sideW - 84, 16);
+    L.newChat = RectF(18, 92, L.sideW - 36, 44);
+    L.sessionSearchButton = RectF(18, 148, L.sideW - 36, 34);
+    L.sessionLabel = RectF(24, 192, L.sideW - 48, 20);
+    L.sessions = RectF(12, 216, L.sideW - 24, std::max(60.0f, (float)h - 216 - 178));
+    L.footer = RectF(10, h - 60, L.sideW - 20, 44);
 
     const float pad = 32;
     const float x = L.sideW + pad;
     const float cw = w - L.sideW - pad * 2;
-    // Keep the action pills clear of three native-style window buttons.
-    float ax = (float)w - 138;
-    L.btnClear = RectF(ax - 54, 18, 54, 32);
-    L.btnCopy = RectF(L.btnClear.X - 6 - 54, 18, 54, 32);
-    L.btnTools = RectF(L.btnCopy.X - 6 - 72, 18, 72, 32);
-    L.btnSearch = RectF(L.btnTools.X - 6 - 88, 18, 88, 32);
-    L.btnUndo = RectF(L.btnSearch.X - 6 - 54, 18, 54, 32);
+    // Window controls stay on the right. Export and the file-undo summary sit
+    // directly to their left, as in the UI-v2 shell. Keep the secondary tools
+    // compact so the title remains readable at the minimum width.
+    L.sessionExportButton = RectF((float)w - 134 - 88, 19, 88, 36);
+    L.btnExport = L.sessionExportButton;
+    L.btnChanges = RectF(L.sessionExportButton.X - 12 - 142, 19, 142, 36);
+    L.btnUndo = L.btnChanges;
+    L.btnClear = RectF(L.btnChanges.X - 8 - 38, 20, 38, 32);
+    L.btnCopy = RectF(L.btnClear.X - 4 - 38, 20, 38, 32);
+    L.btnTools = RectF(L.btnCopy.X - 4 - 52, 20, 52, 32);
+    L.btnSearch = RectF(L.btnTools.X - 4 - 54, 20, 54, 32);
+    if (w < 1120) {
+        L.btnSearch.Width = 0;
+        L.btnTools.Width = 0;
+        L.btnCopy.Width = 0;
+        L.btnClear.Width = 0;
+    }
     L.btnMin = RectF(w - 124, 14, 32, 32);
     L.btnMax = RectF(w - 86, 14, 32, 32);
     L.btnClose = RectF(w - 48, 14, 32, 32);
-    L.title = RectF(x, 14, std::max(20.0f, L.btnUndo.X - x - 18), 30);
-    L.subtitle = RectF(x + 1, 42, std::max(20.0f, L.btnUndo.X - x - 18), 18);
+    const float titleRight = (w < 1120 ? L.btnChanges.X : L.btnSearch.X) - 18;
+    L.title = RectF(x, 14, std::max(20.0f, titleRight - x), 32);
+    L.subtitle = RectF(x + 1, 45, std::max(20.0f, titleRight - x), 18);
 
-    L.policyBar = RectF(x, h - 163, cw, 28);
-    float modelW = 168;
-    L.btnModel = RectF(L.policyBar.X, L.policyBar.Y, modelW, 28);
-    float permissionW = 202;
-    float workspaceW = std::min(450.0f, cw - modelW - permissionW - 16);
-    L.btnWorkspace = RectF(L.btnModel.X + modelW + 8, L.policyBar.Y, workspaceW, 28);
-    L.btnPermission = RectF(L.btnWorkspace.X + workspaceW + 8, L.policyBar.Y, permissionW, 28);
-    L.workspaceLabel = RectF(L.btnWorkspace.X + 32, L.policyBar.Y + 2, 44, 24);
+    // Keep two text rows visible in the composer.  The native multiline EDIT
+    // scrolls within this viewport when the draft grows beyond two rows.
+    L.composer = RectF(x, h - 170, cw, 132);
+    L.input = RectF(x + 18, h - 154, cw - 36, 52);
+    L.send = RectF(x + cw - 52, h - 92, 38, 38);
+    L.policyBar = RectF(x + 18, h - 92, cw - 88, 36);
+    L.btnAttach = RectF(L.policyBar.X, L.policyBar.Y, 88, 36);
+    const float modelW = 165;
+    const float permissionW = 164;
+    L.btnModel = RectF(L.policyBar.X + 96, L.policyBar.Y, modelW, 36);
+    L.btnPermission = RectF(L.policyBar.X + L.policyBar.Width - permissionW,
+                            L.policyBar.Y, permissionW, 36);
+    const float workspaceX = L.btnModel.X + modelW + 10;
+    const float workspaceW = std::max(72.0f, std::min(360.0f,
+        L.btnPermission.X - 10 - workspaceX));
+    L.btnWorkspace = RectF(workspaceX, L.policyBar.Y, workspaceW, 36);
+    L.workspaceLabel = RectF(0, 0, 0, 0);
 
     float modelMenuW = std::min(420.0f, L.main.Width - 32);
     float modelMenuX = std::max(L.main.X + 16,
@@ -548,13 +600,7 @@ static UiLayout uiMakeLayout(int w, int h) {
         L.permRows[i] = RectF(L.permissionMenu.X + 8, L.permissionMenu.Y + 42 + i * 68,
                               L.permissionMenu.Width - 16, 62);
 
-    L.composer = RectF(x, h - 128, cw, 108);
-    // Keep the editable area on the same visual centre as the composer and
-    // its send button.  The old top-heavy rectangle made the caret look as
-    // though it was drifting toward the top edge of the panel.
-    L.input = RectF(x + 18, h - 103, cw - 146, 54);
-    L.send = RectF(x + cw - 104, h - 96, 86, 42);
-    int chatBottom = (int)L.policyBar.Y - 15;
+    int chatBottom = (int)L.composer.Y - 12;
     int chatTop = gSearchOpen ? 176 : 84;
     L.chat = RectF(x, (float)chatTop, cw, (float)std::max(40, chatBottom - chatTop));
 
@@ -569,17 +615,17 @@ static UiLayout uiMakeLayout(int w, int h) {
     L.browse = RectF(L.queryField.X + queryW + gap, 108, browseW, 36);
     L.searchGo = RectF(L.browse.X + browseW + gap, 108, goW, 36);
 
-    float apiW = std::min(840.0f, (float)w - 64.0f);
-    float apiH = std::min(640.0f, (float)h - 32.0f);
+    float apiW = std::min(880.0f, (float)w - 64.0f);
+    float apiH = std::min(660.0f, (float)h - 32.0f);
     L.apiModal = RectF((w - apiW) * 0.5f, (h - apiH) * 0.5f, apiW, apiH);
-    L.apiNav = RectF(L.apiModal.X, L.apiModal.Y, 204, apiH);
-    L.apiNavItem = RectF(L.apiModal.X + 14, L.apiModal.Y + 108, 176, 44);
-    L.apiClose = RectF(L.apiModal.X + apiW - 48, L.apiModal.Y + 16, 30, 30);
-    float contentX = L.apiModal.X + 204 + 30;
-    float contentW = apiW - 204 - 60;
-    L.apiTitle = RectF(contentX, L.apiModal.Y + 55, contentW - 48, 32);
-    L.apiIntro = RectF(contentX, L.apiModal.Y + 91, contentW, 22);
-    L.apiCard = RectF(L.apiModal.X + 204 + 22, L.apiModal.Y + 126, apiW - 204 - 44,
+    L.apiNav = RectF(L.apiModal.X, L.apiModal.Y, 220, apiH);
+    L.apiNavItem = RectF(L.apiModal.X + 16, L.apiModal.Y + 108, 188, 46);
+    L.apiClose = RectF(L.apiModal.X + apiW - 48, L.apiModal.Y + 16, 32, 32);
+    float contentX = L.apiModal.X + 220 + 24;
+    float contentW = apiW - 220 - 48;
+    L.apiTitle = RectF(contentX, L.apiModal.Y + 48, contentW - 48, 34);
+    L.apiIntro = RectF(contentX, L.apiModal.Y + 88, contentW, 20);
+    L.apiCard = RectF(contentX, L.apiModal.Y + 122, contentW,
                       gApiAdvancedOpen ? 393.0f : 216.0f);
     const float cardPad = 18;
     float fieldW = L.apiCard.Width - cardPad * 2;
@@ -596,20 +642,20 @@ static UiLayout uiMakeLayout(int w, int h) {
     L.apiReplace = RectF(L.apiKeyBox.X + L.apiKeyBox.Width - 76, L.apiKeyBox.Y + 7, 28, 28);
     L.apiEye = L.apiReplace;
     L.apiClear = RectF(L.apiKeyBox.X + L.apiKeyBox.Width - 42, L.apiKeyBox.Y + 7, 28, 28);
-    L.apiSave = RectF(L.apiModal.X + apiW - 28 - 118, L.apiModal.Y + apiH - 55, 118, 38);
+    L.apiSave = RectF(L.apiModal.X + apiW - 24 - 118, L.apiModal.Y + apiH - 56, 118, 38);
     L.apiCancel = RectF(L.apiSave.X - 10 - 86, L.apiSave.Y, 86, 38);
     L.apiTest = RectF(L.apiCancel.X - 8 - 100, L.apiSave.Y, 100, 38);
     L.apiFetchModels = RectF(L.apiTest.X - 8 - 104, L.apiSave.Y, 104, 38);
-    L.apiFootnote = RectF(contentX, L.apiModal.Y + apiH - 47, 132, 22);
+    L.apiFootnote = RectF(contentX, L.apiModal.Y + apiH - 101, contentW - 18, 18);
     int editCount = gApiDeleteAll ? 0 : (int)gApiEditStates.size();
     float profilePitch = editCount >= 7 ? 31.0f : 36.0f;
     for (int i = 0; i < AGENT_MAX_PROFILES; ++i)
-        L.apiProfileRows[i] = RectF(L.apiModal.X + 14, L.apiModal.Y + 184 + i * profilePitch,
-                                    176, profilePitch - 4);
+        L.apiProfileRows[i] = RectF(L.apiModal.X + 16, L.apiModal.Y + 184 + i * profilePitch,
+                                    188, profilePitch - 4);
     int editButtonsY = (int)std::min(L.apiModal.Y + 184 + editCount * profilePitch + 8,
                                      L.apiModal.Y + apiH - 122);
-    L.apiProfileAdd = RectF(L.apiModal.X + 14, editButtonsY, 84, 30);
-    L.apiProfileDelete = RectF(L.apiProfileAdd.X + 92, editButtonsY, 84, 30);
+    L.apiProfileAdd = RectF(L.apiModal.X + 16, editButtonsY, 90, 30);
+    L.apiProfileDelete = RectF(L.apiProfileAdd.X + 98, editButtonsY, 90, 30);
 
     float sessionW = std::min(880.0f, (float)w - 72.0f);
     float sessionH = std::min(640.0f, (float)h - 56.0f);
@@ -641,6 +687,32 @@ static UiLayout uiMakeLayout(int w, int h) {
     L.sessionExportJson = RectF(L.sessionExportMarkdown.X + exportCardW + exportGap,
                                 em.Y + 152, exportCardW, 148);
     L.sessionExportCancel = RectF(em.X + em.Width - 28 - 86, em.Y + em.Height - 50, 86, 34);
+    float undoW = std::min(548.0f, (float)w - 40.0f);
+    float undoH = std::min(426.0f, (float)h - 40.0f);
+    L.undoModal = RectF((w - undoW) * 0.5f, (h - undoH) * 0.5f, undoW, undoH);
+    L.undoClose = RectF(L.undoModal.X + undoW - 46, L.undoModal.Y + 16, 30, 30);
+    L.undoConfirm = RectF(L.undoModal.X + undoW - 28 - 154,
+                          L.undoModal.Y + undoH - 56, 154, 38);
+    L.undoCancel = RectF(L.undoConfirm.X - 10 - 104,
+                         L.undoConfirm.Y, 104, 38);
+    const float logW = std::min(1080.0f, (float)w - 48.0f);
+    const float logH = std::min(730.0f, (float)h - 48.0f);
+    L.toolLogModal = RectF((w - logW) * 0.5f, (h - logH) * 0.5f, logW, logH);
+    const RectF& lm = L.toolLogModal;
+    L.toolLogClose = RectF(lm.X + lm.Width - 50, lm.Y + 18, 32, 32);
+    const float listW = std::min(316.0f, std::max(244.0f, lm.Width * 0.31f));
+    L.toolLogList = RectF(lm.X + 1, lm.Y + 109, listW, lm.Height - 110 - 45);
+    L.toolLogListRows = RectF(L.toolLogList.X + 10, L.toolLogList.Y + 46,
+                              L.toolLogList.Width - 23, L.toolLogList.Height - 58);
+    L.toolLogRowPitch = 78.0f;
+    L.toolLogVisibleRows = std::max(1, (int)((L.toolLogListRows.Height + 8.0f) /
+                                             L.toolLogRowPitch));
+    L.toolLogDetail = RectF(L.toolLogList.X + L.toolLogList.Width + 1,
+                            L.toolLogList.Y, lm.Width - listW - 3,
+                            L.toolLogList.Height);
+    L.toolLogDetailBody = RectF(L.toolLogDetail.X + 26, L.toolLogDetail.Y + 78,
+                                L.toolLogDetail.Width - 52,
+                                std::max(20.0f, L.toolLogDetail.Height - 90));
     return L;
 }
 
@@ -985,7 +1057,7 @@ static std::wstring uiLiveClippedTail(const std::string& bytes, size_t maxChars)
 }
 
 static int uiMaxSessionRows(const UiLayout& L) {
-    const float step = 50;
+    const float step = 64;
     return std::max(1, (int)((L.sessions.Height + 6) / step));
 }
 
@@ -996,8 +1068,62 @@ static void uiClampSessionScroll(const UiLayout& L) {
 }
 
 static RectF uiSessionRect(const UiLayout& L, int index) {
-    return RectF(L.sessions.X + 2, L.sessions.Y + (index - gSessionScroll) * 50.0f,
-                 L.sessions.Width - 4, 44);
+    return RectF(L.sessions.X + 4, L.sessions.Y + (index - gSessionScroll) * 64.0f,
+                 L.sessions.Width - 10, 58);
+}
+
+static std::wstring uiPathBaseName(const std::wstring& path) {
+    size_t end = path.find_last_not_of(L"\\/");
+    if (end == std::wstring::npos) return path;
+    size_t cut = path.find_last_of(L"\\/", end);
+    return path.substr(cut == std::wstring::npos ? 0 : cut + 1, end - (cut == std::wstring::npos ? 0 : cut + 1) + 1);
+}
+
+static std::wstring uiSessionPreview(const ChatSession& session) {
+    for (size_t i = session.messages.size(); i > 0; --i) {
+        const Message& m = session.messages[i - 1];
+        if (m.role != "user" && m.role != "assistant") continue;
+        if (m.content.empty() || (m.role == "assistant" &&
+            m.raw.find("\"tool_calls\"") != std::string::npos)) continue;
+        std::wstring text = uiWithoutCR(toWide(m.content));
+        std::wstring line;
+        bool gap = false;
+        for (size_t j = 0; j < text.size() && line.size() < 52; ++j) {
+            wchar_t ch = text[j];
+            if (ch == L'\n' || ch == L'\r' || ch == L'\t' || ch == L' ') {
+                gap = !line.empty();
+                continue;
+            }
+            if (gap) line.push_back(L' ');
+            gap = false;
+            line.push_back(ch);
+        }
+        if (!line.empty()) return line;
+    }
+    return L"还没有消息";
+}
+
+static void uiPaintBrandMark(Graphics& g, const RectF& r, const wchar_t* glyph,
+                             const Color& fill) {
+    uiFillRound(g, r, 6, fill);
+    const Color ink(255, 250, 252, 255);
+    if (r.Height <= 25.0f) {
+        // Compact marks need a smaller cut of the same bold face; using the
+        // button font leaves almost no breathing room inside a 23px badge.
+        Font markFont(gUiFamily, r.Height * 0.5f, FontStyleBold, UnitPixel);
+        uiDrawText(g, glyph, &markFont, ink,
+                   RectF(r.X, r.Y, r.Width, r.Height),
+                   StringAlignmentCenter, StringAlignmentCenter);
+    } else {
+        uiDrawText(g, glyph, gFontButton, ink, r,
+                   StringAlignmentCenter, StringAlignmentCenter);
+    }
+}
+
+static std::wstring uiPolicyPermissionShort(const std::string& permission) {
+    if (permission == PERM_FULL_ACCESS) return L"完全访问";
+    if (permission == PERM_WORKSPACE_WRITE) return L"可写";
+    return L"只读";
 }
 
 static float uiSuggestionStartX(const UiLayout& L, float& cardW) {
@@ -1007,13 +1133,12 @@ static float uiSuggestionStartX(const UiLayout& L, float& cardW) {
 }
 
 static float uiWelcomeTop(const UiLayout& L) {
-    return L.chat.Y + std::max(24.0f, L.chat.Height * 0.115f);
+    return L.chat.Y + std::max(28.0f, L.chat.Height * 0.10f);
 }
 
 static RectF uiSuggestionRect(const UiLayout& L, int index) {
-    float cardW = 0;
-    float start = uiSuggestionStartX(L, cardW);
-    return RectF(start + index * (cardW + 14), uiWelcomeTop(L) + 166, cardW, 70);
+    float cardW = std::min(560.0f, L.chat.Width - 36);
+    return RectF(L.chat.X + 18, uiWelcomeTop(L) + 174 + index * 60, cardW, 52);
 }
 
 static bool uiHasConversation() {
@@ -1029,55 +1154,46 @@ static void uiPaintSidebar(Graphics& g, const UiLayout& L) {
     g.FillRectangle(&sidebarBg, L.sidebar);
     uiStrokeLine(g, L.sideW - 0.5f, 0, L.sideW - 0.5f, (float)L.h, U_BORDER);
 
-    // Orbital Spark is embedded in the executable and decoded by GDI+.
-    // Keep the old vector glyph as a fallback for a damaged resource section.
-    Bitmap* brandBitmap = uiBrandBitmap();
-    if (brandBitmap) {
-        InterpolationMode oldInterpolation = g.GetInterpolationMode();
-        PixelOffsetMode oldPixelOffset = g.GetPixelOffsetMode();
-        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-        g.DrawImage(brandBitmap, L.brandIcon);
-        g.SetPixelOffsetMode(oldPixelOffset);
-        g.SetInterpolationMode(oldInterpolation);
-    } else {
-        GraphicsPath iconPath;
-        uiRoundPath(iconPath, L.brandIcon, 9);
-        SolidBrush iconBrush(U_SURFACE_SELECT);
-        g.FillPath(&iconBrush, &iconPath);
-        uiStrokeRound(g, L.brandIcon, 9, Color(120, 110, 168, 254));
-        uiSparkle(g, L.brandIcon.X + 18, L.brandIcon.Y + 18, 9.5f, U_ACCENT_SOFT);
-    }
-
+    uiPaintBrandMark(g, L.brandIcon, L"原", U_ACCENT);
     uiDrawText(g, L"YuanAgent", gFontBrand, U_TEXT_C, L.brandTitle,
                StringAlignmentNear, StringAlignmentCenter);
-    uiDrawText(g, L"WIN 7  AGENT", gFontBrandSub, U_FAINT, L.brandSub,
+    uiDrawText(g, L"本机工作台", gFontTiny, U_MUTED, L.brandSub,
                StringAlignmentNear, StringAlignmentNear);
 
     bool newHot = gHotId == ID_NEW_SESSION;
     bool newPressed = gPressedId == ID_NEW_SESSION;
-    Color newFill = gBusy ? U_BG : newPressed ? Color(255, 28, 42, 62)
-                    : newHot ? U_SURFACE_HOVER : U_SURFACE;
-    uiFillRound(g, L.newChat, 9, newFill);
-    uiStrokeRound(g, L.newChat, 9, newHot ? U_BORDER_STRONG : U_BORDER);
-    float plusX = L.newChat.X + 23, plusY = L.newChat.Y + 22;
-    Color plusColor = gBusy ? U_FAINT : U_ACCENT;
-    uiStrokeLine(g, plusX - 5, plusY, plusX + 5, plusY, plusColor, 1.6f);
-    uiStrokeLine(g, plusX, plusY - 5, plusX, plusY + 5, plusColor, 1.6f);
-    uiDrawText(g, L"新建会话", gFontButton, gBusy ? U_FAINT : U_TEXT_C,
-               RectF(L.newChat.X + 44, L.newChat.Y, 140, L.newChat.Height),
+    Color newFill = gBusy ? U_SURFACE_HOVER : newPressed ? Color(255, 78, 134, 224)
+                    : newHot ? Color(255, 140, 190, 255) : U_ACCENT;
+    uiFillRound(g, L.newChat, 8, newFill);
+    float plusX = L.newChat.X + 21, plusY = L.newChat.Y + L.newChat.Height * 0.5f;
+    Color plusColor = gBusy ? U_FAINT : Color(255, 250, 252, 255);
+    uiStrokeLine(g, plusX - 5, plusY, plusX + 5, plusY, plusColor, 1.7f);
+    uiStrokeLine(g, plusX, plusY - 5, plusX, plusY + 5, plusColor, 1.7f);
+    uiDrawText(g, L"新对话", gFontButton, plusColor,
+               RectF(L.newChat.X + 40, L.newChat.Y, 110, L.newChat.Height),
                StringAlignmentNear, StringAlignmentCenter);
-    const bool sideToolsDisabled = gBusy || gApiOpen;
-    uiPaintActionButton(g, L.sessionSearchButton, L"搜索会话", ID_SESSION_SEARCH_OPEN,
-                        false, sideToolsDisabled);
-    uiPaintActionButton(g, L.sessionExportButton, L"导出会话", ID_SESSION_EXPORT_OPEN,
-                        false, sideToolsDisabled);
-
-    uiDrawText(g, L"会话", gFontSmall, U_MUTED, L.sessionLabel,
-               StringAlignmentNear, StringAlignmentCenter);
-    uiDrawText(g, std::to_wstring(gSessions.size()), gFontTiny, U_FAINT,
-               RectF(L.sessionLabel.X, L.sessionLabel.Y, L.sessionLabel.Width - 4, 20),
+    uiDrawText(g, L"Ctrl N", gFontTiny, Color(205, 250, 252, 255),
+               RectF(L.newChat.X + 112, L.newChat.Y, L.newChat.Width - 128, L.newChat.Height),
                StringAlignmentFar, StringAlignmentCenter);
+
+    const bool sideToolsDisabled = gBusy || gApiOpen;
+    bool searchHot = gHotId == ID_SESSION_SEARCH_OPEN && !sideToolsDisabled;
+    if (searchHot) uiFillRound(g, L.sessionSearchButton, 8, U_SURFACE_HOVER);
+    Color searchColor = sideToolsDisabled ? U_FAINT : (searchHot ? U_TEXT_C : U_MUTED);
+    float sx = L.sessionSearchButton.X + 15, sy = L.sessionSearchButton.Y + 16;
+    Pen lens(searchColor, 1.25f);
+    g.DrawEllipse(&lens, sx - 4.5f, sy - 4.5f, 9.0f, 9.0f);
+    uiStrokeLine(g, sx + 3, sy + 3, sx + 7, sy + 7, searchColor, 1.35f);
+    uiDrawText(g, L"搜索会话", gFontTiny, searchColor,
+               RectF(L.sessionSearchButton.X + 34, L.sessionSearchButton.Y, 110, L.sessionSearchButton.Height),
+               StringAlignmentNear, StringAlignmentCenter);
+    uiDrawText(g, L"Ctrl K", gFontTiny, sideToolsDisabled ? U_FAINT : Color(255, 112, 121, 134),
+               RectF(L.sessionSearchButton.X + 122, L.sessionSearchButton.Y,
+                     L.sessionSearchButton.Width - 128, L.sessionSearchButton.Height),
+               StringAlignmentFar, StringAlignmentCenter);
+
+    uiDrawText(g, L"最近会话", gFontSmall, U_MUTED, L.sessionLabel,
+               StringAlignmentNear, StringAlignmentCenter);
 
     uiClampSessionScroll(L);
     uiSetDirtyClip(g, L.sessions);
@@ -1087,15 +1203,20 @@ static void uiPaintSidebar(Graphics& g, const UiLayout& L) {
         bool selected = i == gCurrentSession;
         bool hot = gHotId == ID_SESSIONS_BASE + i;
         if (selected) {
-            uiFillRound(g, row, 8, U_SURFACE_HOVER);
-            uiFillRound(g, RectF(row.X + 2, row.Y + 12, 3, 20), 1.5f, U_ACCENT);
+            uiFillRound(g, row, 8, U_SURFACE);
+            uiStrokeRound(g, row, 8, U_BORDER);
+            uiFillRound(g, RectF(row.X + 2, row.Y + 13, 3, 32), 1.5f, U_ACCENT);
         } else if (hot) {
-            uiFillRound(g, row, 8, Color(110, 27, 30, 35));
+            uiFillRound(g, row, 8, U_SURFACE_HOVER);
         }
         std::wstring name = toWide(gSessions[i].name);
-        uiDrawText(g, name, gFontBody,
-                   selected ? U_TEXT_C : (hot ? U_TEXT_SOFT : U_MUTED),
-                   RectF(row.X + 17, row.Y, row.Width - 28, row.Height),
+        uiDrawText(g, name, gFontButton,
+                   selected ? U_TEXT_C : (hot ? U_TEXT_SOFT : Color(255, 222, 227, 235)),
+                   RectF(row.X + 17, row.Y + 6, row.Width - 27, 24),
+                   StringAlignmentNear, StringAlignmentCenter, true);
+        uiDrawText(g, uiSessionPreview(gSessions[i]), gFontTiny,
+                   selected ? U_MUTED : U_FAINT,
+                   RectF(row.X + 17, row.Y + 31, row.Width - 27, 18),
                    StringAlignmentNear, StringAlignmentCenter, true);
     }
     uiSetDirtyClip(g, RectF(0, 0, (float)L.w, (float)L.h));
@@ -1111,21 +1232,51 @@ static void uiPaintSidebar(Graphics& g, const UiLayout& L) {
         uiFillRound(g, RectF(trackX, thumbY, 3, thumbH), 1.5f, U_BORDER_STRONG);
     }
 
+    // Workspace summary above the settings row.
+    const float wsTop = (float)L.h - 174;
+    uiStrokeLine(g, 18, wsTop - 10, L.sideW - 18, wsTop - 10, U_BORDER);
+    const std::wstring workspace = uiPolicyWorkspace();
+    const std::string permission = uiPolicyPermission();
+    Pen folderPen(U_MUTED, 1.2f);
+    float ffx = 24, ffy = wsTop + 14;
+    PointF folderPts[7] = {PointF(ffx, ffy + 3), PointF(ffx + 5, ffy + 3), PointF(ffx + 7, ffy),
+                           PointF(ffx + 13, ffy), PointF(ffx + 13, ffy + 11), PointF(ffx, ffy + 11),
+                           PointF(ffx, ffy + 3)};
+    g.DrawLines(&folderPen, folderPts, 7);
+    uiDrawText(g, L"当前工作区", gFontTiny, U_MUTED,
+               RectF(42, wsTop + 8, L.sideW - 120, 22),
+               StringAlignmentNear, StringAlignmentCenter);
+    uiDrawText(g, uiPolicyPermissionShort(permission), gFontTiny, uiPermissionAccent(permission),
+               RectF(L.sideW - 96, wsTop + 8, 76, 22),
+               StringAlignmentFar, StringAlignmentCenter);
+    std::wstring base = uiPathBaseName(workspace);
+    uiDrawText(g, base.empty() ? L"未选择工作区" : base, gFontButton, U_TEXT_C,
+               RectF(24, wsTop + 32, L.sideW - 48, 24),
+               StringAlignmentNear, StringAlignmentCenter, true);
+    uiDrawText(g, workspace, gFontTiny, U_MUTED,
+               RectF(24, wsTop + 56, L.sideW - 48, 18),
+               StringAlignmentNear, StringAlignmentCenter, true);
+
     bool apiHot = gHotId == ID_API && !gBusy && !gApiOpen;
-    uiFillRound(g, L.footer, 9, apiHot ? U_SURFACE_HOVER : U_SURFACE);
-    uiStrokeRound(g, L.footer, 9, apiHot ? U_BORDER_STRONG : U_BORDER);
-    RectF dot(L.footer.X + 16, L.footer.Y + 24, 7, 7);
-    uiFillRound(g, dot, 3.5f, gApiKey.empty() ? U_DANGER : U_SUCCESS);
-    std::wstring model = toWide(gModel.empty() ? "deepseek-flash" : gModel);
-    uiDrawText(g, model, gFontSmall, U_TEXT_SOFT,
-               RectF(L.footer.X + 34, L.footer.Y + 9, L.footer.Width - 44, 20),
+    if (apiHot) uiFillRound(g, L.footer, 8, U_SURFACE_HOVER);
+    RectF avatar(L.footer.X + 12, L.footer.Y + 8, 28, 28);
+    uiPaintBrandMark(g, avatar, L"Y", U_ACCENT);
+    uiDrawText(g, L"模型与设置", gFontSmall, U_TEXT_C,
+               RectF(L.footer.X + 52, L.footer.Y + 4, L.footer.Width - 94, 20),
+               StringAlignmentNear, StringAlignmentCenter);
+    std::wstring apiHint = gApiKey.empty() ? L"尚未配置 API · 点此设置"
+                                           : toWide(gModel.empty() ? "自动选择模型" : gModel);
+    uiDrawText(g, apiHint, gFontTiny, gApiKey.empty() ? U_DANGER : (apiHot ? U_ACCENT_SOFT : U_MUTED),
+               RectF(L.footer.X + 52, L.footer.Y + 23, L.footer.Width - 94, 18),
                StringAlignmentNear, StringAlignmentCenter, true);
-    std::wstring apiHint = gApiKey.empty() ? L"尚未配置 API  ·  点此设置"
-                                            : L"API 已配置  ·  点此修改";
-    Color apiHintColor = gApiKey.empty() ? U_DANGER : (apiHot ? U_ACCENT_SOFT : U_MUTED);
-    uiDrawText(g, apiHint, gFontTiny, apiHintColor,
-               RectF(L.footer.X + 34, L.footer.Y + 28, L.footer.Width - 44, 18),
-               StringAlignmentNear, StringAlignmentCenter, true);
+    float slidersX = L.footer.X + L.footer.Width - 27;
+    float slidersY = L.footer.Y + 22;
+    for (int i = 0; i < 2; ++i) {
+        float yy = slidersY + i * 6;
+        uiStrokeLine(g, slidersX, yy, slidersX + 16, yy, apiHot ? U_TEXT_SOFT : U_MUTED, 1.2f);
+        float knob = slidersX + (i == 0 ? 5 : 11);
+        uiFillRound(g, RectF(knob - 2, yy - 2.5f, 5, 5), 2.5f, apiHot ? U_TEXT_C : U_MUTED);
+    }
 }
 
 static void uiPaintActionButton(Graphics& g, const RectF& r, const std::wstring& label,
@@ -1161,16 +1312,45 @@ static void uiPaintHeader(Graphics& g, const UiLayout& L) {
     uiDrawText(g, title, gFontTitle, U_TEXT_C, L.title,
                StringAlignmentNear, StringAlignmentCenter, true);
     std::wstring sub = L"YuanAgent  ·  ";
-    sub += toWide(gModel);
+    sub += toWide(gModel.empty() ? "自动选择模型" : gModel);
     uiDrawText(g, sub, gFontTiny, U_MUTED, L.subtitle,
                StringAlignmentNear, StringAlignmentCenter, true);
-    uiStrokeLine(g, L.main.X, 67.5f, (float)L.w, 67.5f, U_BORDER);
+    uiStrokeLine(g, L.main.X, 75.5f, (float)L.w, 75.5f, U_BORDER);
 
-    uiPaintActionButton(g, L.btnUndo, L"撤销", ID_FILE_UNDO, false, gBusy || !gUndoFound);
-    uiPaintActionButton(g, L.btnSearch, L"搜索文件", ID_SEARCH, gSearchOpen, gBusy);
-    uiPaintActionButton(g, L.btnTools, L"工具记录", ID_TOOL_LOG, false, false);
-    uiPaintActionButton(g, L.btnCopy, L"复制", ID_COPY, false, gLastAnswer.empty());
-    uiPaintActionButton(g, L.btnClear, L"清空", ID_CLEAR, false, gBusy);
+    if (L.btnSearch.Width > 0) {
+        uiPaintActionButton(g, L.btnSearch, L"搜索", ID_SEARCH, gSearchOpen, gBusy);
+        uiPaintActionButton(g, L.btnTools, L"工具", ID_TOOL_LOG, false, false);
+        uiPaintActionButton(g, L.btnCopy, L"复制", ID_COPY, false, gLastAnswer.empty());
+        uiPaintActionButton(g, L.btnClear, L"清空", ID_CLEAR, false, gBusy);
+    }
+
+    if (gUndoFound || gUndoUndoneShown) {
+        bool hot = gHotId == ID_FILE_UNDO && !gBusy && !gUndoUndoneShown;
+        if (hot) uiFillRound(g, L.btnChanges, 8, U_SURFACE_HOVER);
+        std::wstring label;
+        Color tone = gUndoUndoneShown ? U_SUCCESS : U_ACCENT;
+        if (gUndoUndoneShown) label = L"文件改动已撤销";
+        else {
+            label = std::to_wstring(gUndoDetails.paths.empty()
+                        ? (size_t)gUndoInfo.actions : gUndoDetails.paths.size()) +
+                    L" 个路径改动  ›";
+            if (gBusy) tone = U_FAINT;
+        }
+        uiDrawText(g, label, gFontSmall, tone, L.btnChanges,
+                   StringAlignmentCenter, StringAlignmentCenter, true);
+    }
+
+    bool exportHot = gHotId == ID_SESSION_EXPORT_OPEN && !gBusy && !gApiOpen;
+    if (exportHot) uiFillRound(g, L.btnExport, 8, U_SURFACE_HOVER);
+    Color exportColor = (gBusy || gApiOpen) ? U_FAINT : (exportHot ? U_TEXT_C : U_TEXT_SOFT);
+    float ex = L.btnExport.X + 19, ey = L.btnExport.Y + 16;
+    uiStrokeLine(g, ex, ey, ex, ey + 8, exportColor, 1.35f);
+    uiStrokeLine(g, ex, ey + 8, ex - 4, ey + 4, exportColor, 1.35f);
+    uiStrokeLine(g, ex, ey + 8, ex + 4, ey + 4, exportColor, 1.35f);
+    uiStrokeLine(g, ex - 7, ey + 12, ex + 7, ey + 12, exportColor, 1.35f);
+    uiDrawText(g, L"导出", gFontSmall, exportColor,
+               RectF(L.btnExport.X + 36, L.btnExport.Y, L.btnExport.Width - 40, L.btnExport.Height),
+               StringAlignmentNear, StringAlignmentCenter);
 
     const RectF windowButtons[] = {L.btnMin, L.btnMax, L.btnClose};
     const int windowIds[] = {ID_MINIMIZE, ID_MAXIMIZE, ID_CLOSE};
@@ -1219,64 +1399,68 @@ static Color uiPermissionAccent(const std::string& mode) {
 }
 
 static void uiPaintPolicyBar(Graphics& g, const UiLayout& L) {
-    struct ChipState { bool active, hot; };
-    auto paintChip = [&](const RectF& r, ChipState s) {
-        uiFillRound(g, r, 8, s.active ? U_SURFACE_SELECT
-                          : s.hot ? U_SURFACE_HOVER : U_SURFACE);
-        uiStrokeRound(g, r, 8, s.active ? Color(110, 110, 168, 254)
-                           : s.hot ? U_BORDER_STRONG : U_BORDER);
-    };
     Color chipText = gBusy ? U_FAINT : U_TEXT_SOFT;
     Color chipMuted = gBusy ? U_FAINT : U_MUTED;
     const std::wstring workspace = uiPolicyWorkspace();
     const std::string permission = uiPolicyPermission();
     const std::wstring permissionText = toWide(permissionLabelUtf8(permission));
     const Color permissionColor = uiPermissionAccent(permission);
+    // Inline composer controls: keep the three real policy choices visible,
+    // but drop the separate toolbar above the composer used by the old shell.
+    bool attachHot = gHotId == ID_COMPOSER_ATTACH && !gBusy;
+    if (attachHot) uiFillRound(g, L.btnAttach, 7, U_SURFACE_HOVER);
+    Color attachColor = gBusy ? U_FAINT : (attachHot ? U_TEXT_C : U_TEXT_SOFT);
+    float apx = L.btnAttach.X + 11, apy = L.btnAttach.Y + 18;
+    uiStrokeLine(g, apx - 4.5f, apy, apx + 4.5f, apy, attachColor, 1.35f);
+    uiStrokeLine(g, apx, apy - 4.5f, apx, apy + 4.5f, attachColor, 1.35f);
+    uiDrawText(g, L"添加文件", gFontSmall, attachColor,
+               RectF(L.btnAttach.X + 22, L.btnAttach.Y, L.btnAttach.Width - 22, L.btnAttach.Height),
+               StringAlignmentNear, StringAlignmentCenter);
+    uiStrokeLine(g, L.btnAttach.X + L.btnAttach.Width + 2, L.btnAttach.Y + 9,
+                 L.btnAttach.X + L.btnAttach.Width + 2, L.btnAttach.Y + 27, U_BORDER, 1.0f);
 
     const bool wsActive = gOpenPolicyMenu == UI_MENU_WORKSPACE;
     const bool wsHot = gHotId == ID_WORKSPACE && !gBusy;
-    paintChip(L.btnWorkspace, ChipState{wsActive, wsHot});
-
+    if (wsHot || wsActive) uiFillRound(g, L.btnWorkspace, 7, wsActive ? U_SURFACE_SELECT : U_SURFACE_HOVER);
     Pen folderPen(wsActive ? U_ACCENT_SOFT : chipMuted, 1.15f);
-    float fx = L.btnWorkspace.X + 13, fy = L.btnWorkspace.Y + 8;
+    float fx = L.btnWorkspace.X + 6, fy = L.btnWorkspace.Y + 12;
     PointF folderPts[7] = {PointF(fx, fy + 3), PointF(fx + 5, fy + 3), PointF(fx + 7, fy),
-                           PointF(fx + 13, fy), PointF(fx + 13, fy + 11), PointF(fx, fy + 11), PointF(fx, fy + 3)};
+                           PointF(fx + 13, fy), PointF(fx + 13, fy + 10), PointF(fx, fy + 10), PointF(fx, fy + 3)};
     g.DrawLines(&folderPen, folderPts, 7);
-    uiDrawText(g, L"工作区", gFontTiny, chipMuted, L.workspaceLabel,
-               StringAlignmentNear, StringAlignmentCenter);
-    uiDrawText(g, workspace, gFontSmall, chipText,
-               RectF(L.btnWorkspace.X + 78, L.btnWorkspace.Y, L.btnWorkspace.Width - 104, L.btnWorkspace.Height),
+    uiDrawText(g, workspace, gFontSmall, wsActive ? U_ACCENT_SOFT : chipText,
+               RectF(L.btnWorkspace.X + 25, L.btnWorkspace.Y, L.btnWorkspace.Width - 45, L.btnWorkspace.Height),
                StringAlignmentNear, StringAlignmentCenter, true);
-    float chevronX = L.btnWorkspace.X + L.btnWorkspace.Width - 19;
-    float chevronY = L.btnWorkspace.Y + 14;
+    float chevronX = L.btnWorkspace.X + L.btnWorkspace.Width - 17;
+    float chevronY = L.btnWorkspace.Y + 17;
     uiStrokeLine(g, chevronX, chevronY - 3, chevronX + 4, chevronY + 1, chipMuted, 1.2f);
     uiStrokeLine(g, chevronX + 4, chevronY + 1, chevronX + 8, chevronY - 3, chipMuted, 1.2f);
 
     const bool permActive = gOpenPolicyMenu == UI_MENU_PERMISSION;
     const bool permHot = gHotId == ID_PERMISSION && !gBusy;
-    paintChip(L.btnPermission, ChipState{permActive, permHot});
-    RectF dot(L.btnPermission.X + 12, L.btnPermission.Y + 10, 8, 8);
+    if (permHot || permActive) uiFillRound(g, L.btnPermission, 7, permActive ? U_SURFACE_SELECT : U_SURFACE_HOVER);
+    RectF dot(L.btnPermission.X + 8, L.btnPermission.Y + 14, 8, 8);
     uiFillRound(g, dot, 4, gBusy ? U_FAINT : permissionColor);
-    uiDrawText(g, L"权限", gFontSmall, chipMuted,
-               RectF(L.btnPermission.X + 28, L.btnPermission.Y, 40, L.btnPermission.Height),
+    uiDrawText(g, L"权限", gFontTiny, chipMuted,
+               RectF(L.btnPermission.X + 23, L.btnPermission.Y, 34, L.btnPermission.Height),
                StringAlignmentNear, StringAlignmentCenter);
     uiDrawText(g, permissionText, gFontSmall, chipText,
-               RectF(L.btnPermission.X + 64, L.btnPermission.Y, L.btnPermission.Width - 92, L.btnPermission.Height),
+               RectF(L.btnPermission.X + 56, L.btnPermission.Y, L.btnPermission.Width - 82, L.btnPermission.Height),
                StringAlignmentNear, StringAlignmentCenter, true);
-    float pcX = L.btnPermission.X + L.btnPermission.Width - 18, pcY = L.btnPermission.Y + 14;
+    float pcX = L.btnPermission.X + L.btnPermission.Width - 18, pcY = L.btnPermission.Y + 17;
     uiStrokeLine(g, pcX, pcY - 3, pcX + 4, pcY + 1, chipMuted, 1.2f);
     uiStrokeLine(g, pcX + 4, pcY + 1, pcX + 8, pcY - 3, chipMuted, 1.2f);
 
     const bool modelActive = gOpenPolicyMenu == UI_MENU_MODEL;
     const bool modelHot = gHotId == ID_MODEL && !gBusy;
-    paintChip(L.btnModel, ChipState{modelActive, modelHot});
+    if (modelHot || modelActive) uiFillRound(g, L.btnModel, 7, modelActive ? U_SURFACE_SELECT : U_SURFACE_HOVER);
     uiDrawText(g, L"模型", gFontSmall, chipMuted,
-               RectF(L.btnModel.X + 12, L.btnModel.Y, 44, L.btnModel.Height),
+               RectF(L.btnModel.X + 6, L.btnModel.Y, 36, L.btnModel.Height),
                StringAlignmentNear, StringAlignmentCenter);
-    uiDrawText(g, toWide(gModel).c_str(), gFontSmall, chipText,
-               RectF(L.btnModel.X + 52, L.btnModel.Y, L.btnModel.Width - 70, L.btnModel.Height),
+    uiDrawText(g, toWide(gModel.empty() ? "自动选择" : gModel), gFontSmall,
+               modelActive ? U_ACCENT_SOFT : chipText,
+               RectF(L.btnModel.X + 39, L.btnModel.Y, L.btnModel.Width - 58, L.btnModel.Height),
                StringAlignmentNear, StringAlignmentCenter, true);
-    float mcX = L.btnModel.X + L.btnModel.Width - 18, mcY = L.btnModel.Y + 14;
+    float mcX = L.btnModel.X + L.btnModel.Width - 18, mcY = L.btnModel.Y + 17;
     uiStrokeLine(g, mcX, mcY - 3, mcX + 4, mcY + 1, chipMuted, 1.2f);
     uiStrokeLine(g, mcX + 4, mcY + 1, mcX + 8, mcY - 3, chipMuted, 1.2f);
 }
@@ -1401,7 +1585,7 @@ static void uiPaintApiIconButton(Graphics& g, const RectF& r, int id) {
     bool hot = gHotId == id;
     bool pressed = gPressedId == id;
     if (hot || pressed)
-        uiFillRound(g, r, 8, pressed ? Color(160, 105, 85, 171) : Color(102, 100, 82, 158));
+        uiFillRound(g, r, 8, pressed ? Color(190, 58, 75, 100) : Color(110, 46, 56, 72));
 }
 
 static void uiPaintEyeIcon(Graphics& g, const RectF& r, bool visible) {
@@ -1436,110 +1620,140 @@ static void uiPaintClearIcon(Graphics& g, const RectF& r) {
     uiStrokeLine(g, cx + 2, cy, cx + 2, cy + 5, color, 1.1f);
 }
 
+static void uiPaintSettingsButton(Graphics& g, const RectF& r, const std::wstring& label,
+                                  int id, bool disabled) {
+    bool hot = gHotId == id && !disabled;
+    bool pressed = gPressedId == id && !disabled;
+    Color fill = disabled ? Color(255, 23, 26, 32)
+        : pressed ? Color(255, 28, 35, 46)
+        : hot ? Color(255, 42, 50, 63) : Color(255, 34, 39, 47);
+    Color border = disabled ? U_BORDER
+        : hot ? Color(255, 88, 111, 145) : U_BORDER_STRONG;
+    uiFillRound(g, r, 8, fill);
+    uiStrokeRound(g, r, 8, border);
+    uiDrawText(g, label, gFontSmall,
+               disabled ? U_FAINT : hot ? U_TEXT_C : U_TEXT_SOFT,
+               r, StringAlignmentCenter, StringAlignmentCenter);
+}
+
 static void uiPaintApiModal(Graphics& g, const UiLayout& L) {
     if (!gApiOpen) return;
-    SolidBrush dim(Color(202, 6, 4, 13));
+    SolidBrush dim(Color(208, 5, 7, 11));
     g.FillRectangle(&dim, RectF(0, 0, (float)L.w, (float)L.h));
     const RectF m = L.apiModal;
-    uiFillRound(g, RectF(m.X - 8, m.Y + 10, m.Width + 16, m.Height + 18), 20, Color(140, 0, 0, 0));
-    uiFillRound(g, m, 14, U_SURFACE);
-    uiStrokeRound(g, m, 14, U_BORDER_STRONG);
+    uiFillRound(g, RectF(m.X - 8, m.Y + 12, m.Width + 16, m.Height + 18), 20,
+                Color(150, 0, 0, 0));
+    uiFillRound(g, m, 15, U_SURFACE);
+    uiStrokeRound(g, m, 15, U_BORDER_STRONG);
     GraphicsPath panelPath;
-    uiRoundPath(panelPath, m, 14);
+    uiRoundPath(panelPath, m, 15);
 
-    // Left rail: the same settings-panel hierarchy as Harness, adapted to the
-    // compact native surface of this agent.
+    // Navigation rail: quiet neutral surfaces and one blue selection accent.
     GraphicsState navState = g.Save();
     g.SetClip(&panelPath, CombineModeIntersect);
     SolidBrush navFill(U_SIDEBAR);
     g.FillRectangle(&navFill, L.apiNav);
-    uiStrokeLine(g, m.X + L.apiNav.Width + 0.5f, m.Y + 22,
-                 m.X + L.apiNav.Width + 0.5f, m.Y + m.Height - 22, U_BORDER);
+    uiStrokeLine(g, m.X + L.apiNav.Width + 0.5f, m.Y + 20,
+                 m.X + L.apiNav.Width + 0.5f, m.Y + m.Height - 20, U_BORDER);
+    uiPaintBrandMark(g, RectF(m.X + 24, m.Y + 23, 30, 30), L"原", U_ACCENT);
     uiDrawText(g, L"设置", gFontTitle, U_TEXT_C,
-               RectF(m.X + 28, m.Y + 24, 140, 34),
+               RectF(m.X + 64, m.Y + 21, 130, 34),
                StringAlignmentNear, StringAlignmentCenter);
-    uiDrawText(g, L"配 置", gFontTiny, U_FAINT,
-               RectF(m.X + 30, m.Y + 79, 140, 18),
+    uiDrawText(g, L"配置", gFontTiny, U_FAINT,
+               RectF(m.X + 28, m.Y + 79, 140, 18),
                StringAlignmentNear, StringAlignmentCenter);
-    bool navHot = gHotId == ID_API && false;
-    (void)navHot;
-    uiFillRound(g, L.apiNavItem, 10, Color(255, 65, 52, 116));
-    uiStrokeRound(g, L.apiNavItem, 10, Color(130, 127, 104, 201));
-    uiFillRound(g, RectF(L.apiNavItem.X + 1, L.apiNavItem.Y + 11, 3, 22), 1.5f, U_ACCENT);
-    Color navIcon = U_ACCENT_SOFT;
-    float nx = L.apiNavItem.X + 15, ny = L.apiNavItem.Y + 22;
-    uiStrokeLine(g, nx, ny - 6, nx + 15, ny - 6, navIcon, 1.2f);
-    uiStrokeLine(g, nx, ny, nx + 15, ny, navIcon, 1.2f);
-    uiStrokeLine(g, nx, ny + 6, nx + 15, ny + 6, navIcon, 1.2f);
-    uiFillRound(g, RectF(nx + 2, ny - 8.5f, 5, 5), 2.5f, U_MUTED);
-    uiFillRound(g, RectF(nx + 8, ny - 1.5f, 5, 5), 2.5f, U_MUTED);
-    uiFillRound(g, RectF(nx + 4, ny + 4.5f, 5, 5), 2.5f, U_MUTED);
+    uiFillRound(g, L.apiNavItem, 10, U_SURFACE_SELECT);
+    uiStrokeRound(g, L.apiNavItem, 10, Color(170, 79, 116, 180));
+    uiFillRound(g, RectF(L.apiNavItem.X + 1, L.apiNavItem.Y + 11, 3, 24), 1.5f, U_ACCENT);
+    Color navIcon(255, 178, 208, 250);
+    float nx = L.apiNavItem.X + 16, ny = L.apiNavItem.Y + 23;
+    uiStrokeLine(g, nx, ny - 6, nx + 15, ny - 6, navIcon, 1.25f);
+    uiStrokeLine(g, nx, ny, nx + 15, ny, navIcon, 1.25f);
+    uiStrokeLine(g, nx, ny + 6, nx + 15, ny + 6, navIcon, 1.25f);
+    uiFillRound(g, RectF(nx + 2, ny - 8.5f, 5, 5), 2.5f, navIcon);
+    uiFillRound(g, RectF(nx + 8, ny - 1.5f, 5, 5), 2.5f, navIcon);
+    uiFillRound(g, RectF(nx + 4, ny + 4.5f, 5, 5), 2.5f, navIcon);
     uiDrawText(g, L"模型与 API", gFontButton, U_TEXT_C,
-               RectF(L.apiNavItem.X + 40, L.apiNavItem.Y, 124, L.apiNavItem.Height),
+               RectF(L.apiNavItem.X + 41, L.apiNavItem.Y, 132, L.apiNavItem.Height),
                StringAlignmentNear, StringAlignmentCenter);
-    uiStrokeLine(g, m.X + 24, m.Y + m.Height - 84, m.X + 180, m.Y + m.Height - 84,
-                 Color(70, 255, 255, 255));
-    uiDrawText(g, L"本地配置", gFontTiny, U_MUTED,
-               RectF(m.X + 26, m.Y + m.Height - 75, 150, 20),
-               StringAlignmentNear, StringAlignmentCenter);
-    uiDrawText(g, L"仅保存到当前 Windows 用户", gFontTiny, U_FAINT,
-               RectF(m.X + 26, m.Y + m.Height - 53, 164, 20),
-               StringAlignmentNear, StringAlignmentCenter, true);
-    g.Restore(navState);
 
+    if (!gApiDeleteAll && !gApiEditStates.empty()) {
+        uiDrawText(g, L"服务列表", gFontTiny, U_FAINT,
+                   RectF(m.X + 28, m.Y + 162, 118, 18),
+                   StringAlignmentNear, StringAlignmentCenter);
+        uiDrawText(g, std::to_wstring(gApiEditStates.size()) + L" 个", gFontTiny, U_FAINT,
+                   RectF(m.X + 146, m.Y + 162, 52, 18),
+                   StringAlignmentFar, StringAlignmentCenter);
+    }
     if (!gApiDeleteAll) {
         for (size_t i = 0; i < gApiEditStates.size() && i < (size_t)AGENT_MAX_PROFILES; ++i) {
             const RectF& row = L.apiProfileRows[i];
             bool selected = (int)i == gApiEditIndex;
             bool rowHot = gHotId == ID_API_PROFILE_BASE + (int)i;
-            uiFillRound(g, row, 8, selected ? Color(255, 60, 48, 108)
+            uiFillRound(g, row, 8, selected ? Color(255, 30, 44, 64)
                                               : rowHot ? U_SURFACE_HOVER
-                                                       : Color(18, 255, 255, 255));
-            if (selected) uiStrokeRound(g, row, 8, Color(150, 139, 117, 215));
-            Color dotColor = selected ? U_ACCENT : U_MUTED;
-            uiFillRound(g, RectF(row.X + 10, row.Y + row.Height / 2 - 3, 6, 6), 3.0f, dotColor);
+                                                       : Color(0, 0, 0, 0));
+            if (selected) uiStrokeRound(g, row, 8, Color(170, 76, 117, 182));
+            Color dotColor = selected ? U_ACCENT : Color(255, 84, 96, 115);
+            uiFillRound(g, RectF(row.X + 11, row.Y + row.Height / 2 - 3, 6, 6), 3.0f,
+                        dotColor);
             std::wstring caption = toWide(uiProfileLabel(gApiEditStates[i].profile, (int)i));
-            uiDrawText(g, caption.c_str(), gFontSmall, selected ? U_TEXT_C : U_TEXT_SOFT,
-                       RectF(row.X + 24, row.Y, row.Width - 46, row.Height),
+            uiDrawText(g, caption, gFontSmall, selected ? U_TEXT_C : U_TEXT_SOFT,
+                       RectF(row.X + 25, row.Y, row.Width - 47, row.Height),
                        StringAlignmentNear, StringAlignmentCenter, true);
             bool active = (int)i == gActiveProfile && gApiEditStates[i].origin >= 0;
-            if (active)
-                uiFillRound(g, RectF(row.GetRight() - 16, row.Y + row.Height / 2 - 2.5f, 5, 5),
-                            2.5f, Color(255, 150, 225, 196));
+            if (active) {
+                uiFillRound(g, RectF(row.GetRight() - 15, row.Y + row.Height / 2 - 2.5f, 5, 5),
+                            2.5f, U_SUCCESS);
+            }
         }
     }
-    uiPaintActionButton(g, L.apiProfileAdd, L"＋ 添加", ID_API_PROFILE_ADD, false,
-                        uiApiBusy() || (!gApiDeleteAll && gApiEditStates.size() >= AGENT_MAX_PROFILES));
-    uiPaintActionButton(g, L.apiProfileDelete,
-                        gApiEditStates.size() == 1 ? L"－ 全部删除" : L"－ 删除",
-                        ID_API_PROFILE_DELETE, false,
-                        uiApiBusy() || gApiEditStates.empty());
+    uiPaintSettingsButton(g, L.apiProfileAdd, L"＋ 添加", ID_API_PROFILE_ADD,
+                          uiApiBusy() || (!gApiDeleteAll &&
+                          gApiEditStates.size() >= AGENT_MAX_PROFILES));
+    uiPaintSettingsButton(g, L.apiProfileDelete,
+                          gApiEditStates.size() == 1 ? L"－ 全部删除" : L"－ 删除",
+                          ID_API_PROFILE_DELETE,
+                          uiApiBusy() || gApiEditStates.empty());
+
+    uiStrokeLine(g, m.X + 24, m.Y + m.Height - 84, m.X + 196, m.Y + m.Height - 84,
+                 U_BORDER);
+    uiDrawText(g, L"本地配置", gFontTiny, U_MUTED,
+               RectF(m.X + 26, m.Y + m.Height - 73, 164, 20),
+               StringAlignmentNear, StringAlignmentCenter);
+    uiDrawText(g, L"仅保存到当前 Windows 用户", gFontTiny, U_FAINT,
+               RectF(m.X + 26, m.Y + m.Height - 52, 170, 20),
+               StringAlignmentNear, StringAlignmentCenter, true);
+    g.Restore(navState);
 
     uiPaintApiIconButton(g, L.apiClose, ID_API_CLOSE);
     Color closeColor = gHotId == ID_API_CLOSE ? U_TEXT_C : U_MUTED;
-    float xcx = L.apiClose.X + 15, xcy = L.apiClose.Y + 15;
+    float xcx = L.apiClose.X + L.apiClose.Width * 0.5f;
+    float xcy = L.apiClose.Y + L.apiClose.Height * 0.5f;
     uiStrokeLine(g, xcx - 4.5f, xcy - 4.5f, xcx + 4.5f, xcy + 4.5f, closeColor, 1.4f);
     uiStrokeLine(g, xcx + 4.5f, xcy - 4.5f, xcx - 4.5f, xcy + 4.5f, closeColor, 1.4f);
 
-    uiDrawText(g, L"模型与 API", gFontTitle, U_TEXT_C, L.apiTitle);
+    uiDrawText(g, L"模型与 API", gFontTitle, U_TEXT_C, L.apiTitle,
+               StringAlignmentNear, StringAlignmentCenter);
     uiDrawText(g, L"填入 API 密钥即可使用模型。配置加密保存在当前 Windows 用户下。",
                gFontSmall, U_MUTED, L.apiIntro,
                StringAlignmentNear, StringAlignmentCenter, true);
 
     const RectF card = L.apiCard;
-    uiFillRound(g, card, 11, U_BG);
-    uiStrokeRound(g, card, 11, U_BORDER);
-    RectF providerIcon(card.X + 18, card.Y + 15, 30, 30);
-    uiFillRound(g, providerIcon, 8, U_SURFACE_SELECT);
-    uiStrokeRound(g, providerIcon, 8, Color(110, 110, 168, 254));
+    uiFillRound(g, card, 12, U_BG);
+    uiStrokeRound(g, card, 12, U_BORDER);
+    RectF providerIcon(card.X + 18, card.Y + 14, 30, 30);
+    uiFillRound(g, providerIcon, 8, Color(255, 28, 43, 62));
+    uiStrokeRound(g, providerIcon, 8, Color(140, 83, 126, 190));
     uiSparkle(g, providerIcon.X + 15, providerIcon.Y + 15, 8.2f, U_ACCENT_SOFT);
-    RectF badge(card.X + 252, card.Y + 14, 58, 20);
-    uiFillRound(g, badge, 6, U_SURFACE_SELECT);
-    uiStrokeRound(g, badge, 6, U_BORDER_STRONG);
+    RectF badge(card.X + 252, card.Y + 13, 58, 20);
+    uiFillRound(g, badge, 6, Color(255, 29, 40, 53));
+    uiStrokeRound(g, badge, 6, Color(255, 48, 67, 92));
     uiDrawText(g, L"多协议", gFontTiny, U_ACCENT_SOFT, badge,
                StringAlignmentCenter, StringAlignmentCenter);
-    const std::wstring badgeDetail = L"协议：" + uiApiProtocolLabel(gApiProtocolDraft) + L" · 支持工具调用";
-    uiDrawText(g, badgeDetail.c_str(), gFontTiny, U_MUTED,
+    const std::wstring badgeDetail = L"协议：" + uiApiProtocolLabel(gApiProtocolDraft) +
+                                     L" · 支持工具调用";
+    uiDrawText(g, badgeDetail, gFontTiny, U_MUTED,
                RectF(card.X + 60, card.Y + 34, card.Width - 190, 18),
                StringAlignmentNear, StringAlignmentCenter, true);
     const AgentApiProfile* shownDraft =
@@ -1548,26 +1762,31 @@ static void uiPaintApiModal(Graphics& g, const UiLayout& L) {
     bool configured = shownDraft && !shownDraft->apiKey.empty() && gStartupApiError.empty();
     bool removing = gApiKeyEditing && gApiRemoveRequested;
     std::wstring stateText = removing ? L"待清除" : configured ? L"已配置" : L"未配置";
-    Color stateColor = removing ? Color(255, 248, 210, 132)
-                      : configured ? Color(255, 150, 225, 196) : U_MUTED;
+    Color stateColor = removing ? Color(255, 238, 191, 120)
+                       : configured ? U_SUCCESS : U_MUTED;
     float stateW = 0, stateH = 0;
     uiMeasureText(g, stateText, gFontTiny, 100, stateW, stateH);
-    float statusRight = card.GetRight() - 18;
+    float statePillW = stateW + 26;
+    RectF statePill(card.GetRight() - 16 - statePillW, card.Y + 13, statePillW, 23);
+    uiFillRound(g, statePill, 7, removing ? Color(255, 49, 41, 29)
+                : configured ? Color(255, 24, 47, 42) : Color(255, 32, 36, 44));
+    uiStrokeRound(g, statePill, 7, removing ? Color(255, 83, 65, 41)
+                   : configured ? Color(255, 41, 74, 65) : Color(255, 51, 57, 68));
+    uiFillRound(g, RectF(statePill.X + 8, statePill.Y + 8, 7, 7), 3.5f, stateColor);
     uiDrawText(g, stateText, gFontTiny, stateColor,
-               RectF(statusRight - 105, card.Y + 15, 105, 22),
-               StringAlignmentFar, StringAlignmentCenter);
-    uiFillRound(g, RectF(statusRight - stateW - 12, card.Y + 23, 7, 7), 3.5f, stateColor);
+               RectF(statePill.X + 19, statePill.Y, statePill.Width - 22, statePill.Height),
+               StringAlignmentNear, StringAlignmentCenter);
     uiStrokeLine(g, card.X + 18, card.Y + 56, card.GetRight() - 18, card.Y + 56,
-                 Color(65, 255, 255, 255));
+                 U_BORDER);
 
-    uiDrawText(g, L"API 密钥", gFontSmall, U_TEXT_SOFT, L.apiKeyLabel,
+    uiDrawText(g, L"API 密钥", gFontButton, U_TEXT_SOFT, L.apiKeyLabel,
                StringAlignmentNear, StringAlignmentCenter);
     uiDrawText(g, L"Windows DPAPI 加密保存", gFontTiny, U_FAINT,
                RectF(L.apiKeyLabel.X, L.apiKeyLabel.Y, L.apiKeyLabel.Width, L.apiKeyLabel.Height),
                StringAlignmentFar, StringAlignmentCenter);
-    uiFillRound(g, L.apiKeyBox, 9, U_BG);
-    uiStrokeRound(g, L.apiKeyBox, 10,
-                  gApiKeyEditing ? Color(190, 139, 117, 215) : Color(255, 68, 55, 98));
+    uiFillRound(g, L.apiKeyBox, 9, Color(255, 16, 18, 22));
+    uiStrokeRound(g, L.apiKeyBox, 9,
+                  gApiKeyEditing ? Color(210, 110, 168, 254) : U_BORDER_STRONG);
     if (gApiKeyEditing) {
         uiPaintApiIconButton(g, L.apiEye, ID_API_EYE);
         uiPaintEyeIcon(g, L.apiEye, gApiEyeVisible);
@@ -1575,7 +1794,7 @@ static void uiPaintApiModal(Graphics& g, const UiLayout& L) {
         uiPaintClearIcon(g, L.apiClear);
     } else {
         if (gApiRemoveRequested) {
-            uiDrawText(g, L"保存后清除已保存的密钥", gFontSmall, Color(255, 248, 210, 132),
+            uiDrawText(g, L"保存后清除已保存的密钥", gFontSmall, Color(255, 238, 191, 120),
                        RectF(L.apiKeyBox.X + 14, L.apiKeyBox.Y,
                              L.apiKeyBox.Width - 94, L.apiKeyBox.Height),
                        StringAlignmentNear, StringAlignmentCenter, true);
@@ -1602,24 +1821,25 @@ static void uiPaintApiModal(Graphics& g, const UiLayout& L) {
         : notice;
     bool isError = !gApiError.empty() || (!gStartupApiError.empty() && gApiNotice.empty());
     bool isSuccess = !isError && !gApiNotice.empty();
-    Color hintColor = isError ? Color(255, 255, 168, 186)
-                    : isSuccess ? Color(255, 150, 225, 196)
-                    : gApiRemoveRequested ? Color(255, 248, 210, 132) : U_MUTED;
-    Color hintDot = isError ? Color(255, 255, 126, 155)
-                  : isSuccess ? Color(255, 150, 225, 196)
-                    : gApiRemoveRequested ? Color(255, 248, 210, 132)
-                    : (gApiKeyEditing ? U_ACCENT : Color(255, 150, 225, 196));
+    Color hintColor = isError ? U_DANGER
+                    : isSuccess ? U_SUCCESS
+                    : gApiRemoveRequested ? Color(255, 238, 191, 120) : U_MUTED;
+    Color hintDot = isError ? U_DANGER
+                  : isSuccess ? U_SUCCESS
+                  : gApiRemoveRequested ? Color(255, 238, 191, 120)
+                  : gApiKeyEditing ? U_ACCENT : U_SUCCESS;
     uiFillRound(g, RectF(L.apiKeyHint.X + 2, L.apiKeyHint.Y + 6, 5, 5), 2.5f, hintDot);
     uiDrawText(g, hint, gFontTiny, hintColor,
-               RectF(L.apiKeyHint.X + 14, L.apiKeyHint.Y, L.apiKeyHint.Width - 14, L.apiKeyHint.Height),
+               RectF(L.apiKeyHint.X + 14, L.apiKeyHint.Y,
+                     L.apiKeyHint.Width - 14, L.apiKeyHint.Height),
                StringAlignmentNear, StringAlignmentCenter, true);
 
-    uiStrokeLine(g, card.X + 12, L.apiAdvanced.Y - 4, card.GetRight() - 12, L.apiAdvanced.Y - 4,
-                 Color(55, 255, 255, 255));
+    uiStrokeLine(g, card.X + 12, L.apiAdvanced.Y - 4,
+                 card.GetRight() - 12, L.apiAdvanced.Y - 4, U_BORDER);
     if (gHotId == ID_API_ADVANCED)
-        uiFillRound(g, L.apiAdvanced, 8, Color(50, 255, 255, 255));
+        uiFillRound(g, L.apiAdvanced, 8, Color(75, 110, 168, 254));
     float ax = L.apiAdvanced.X + 14, ay = L.apiAdvanced.Y + 17;
-    Color advColor = gHotId == ID_API_ADVANCED ? U_TEXT_C : U_MUTED;
+    Color advColor = gHotId == ID_API_ADVANCED ? U_TEXT_C : U_TEXT_SOFT;
     if (gApiAdvancedOpen) {
         uiStrokeLine(g, ax, ay - 2, ax + 4, ay + 2, advColor, 1.25f);
         uiStrokeLine(g, ax + 4, ay + 2, ax + 8, ay - 2, advColor, 1.25f);
@@ -1631,63 +1851,72 @@ static void uiPaintApiModal(Graphics& g, const UiLayout& L) {
                RectF(L.apiAdvanced.X + 32, L.apiAdvanced.Y, 160, L.apiAdvanced.Height),
                StringAlignmentNear, StringAlignmentCenter);
     uiDrawText(g, L"API 地址与模型", gFontTiny, U_FAINT,
-               RectF(L.apiAdvanced.X, L.apiAdvanced.Y, L.apiAdvanced.Width - 12, L.apiAdvanced.Height),
+               RectF(L.apiAdvanced.X, L.apiAdvanced.Y,
+                     L.apiAdvanced.Width - 12, L.apiAdvanced.Height),
                StringAlignmentFar, StringAlignmentCenter);
 
     if (gApiAdvancedOpen) {
-        uiStrokeLine(g, card.X + 18, card.Y + 207, card.GetRight() - 18, card.Y + 207,
-                     Color(45, 255, 255, 255));
+        uiStrokeLine(g, card.X + 18, card.Y + 207,
+                     card.GetRight() - 18, card.Y + 207, U_BORDER);
         bool protocolHot = gHotId == ID_API_PROTOCOL;
-        uiFillRound(g, L.apiProtocol, 8, protocolHot ? U_SURFACE_HOVER : U_BG);
-        uiStrokeRound(g, L.apiProtocol, 9, protocolHot ? Color(170, 139, 117, 215) : Color(255, 68, 55, 98));
+        uiFillRound(g, L.apiProtocol, 8, protocolHot ? U_SURFACE_HOVER : Color(255, 16, 18, 22));
+        uiStrokeRound(g, L.apiProtocol, 8,
+                      protocolHot ? Color(255, 88, 111, 145) : U_BORDER_STRONG);
         uiDrawText(g, L"API 协议", gFontTiny, U_TEXT_SOFT,
                    RectF(L.apiProtocol.X + 14, L.apiProtocol.Y, 94, L.apiProtocol.Height),
                    StringAlignmentNear, StringAlignmentCenter);
-        uiDrawText(g, uiApiProtocolLabel(gApiProtocolDraft).c_str(), gFontSmall,
+        uiDrawText(g, uiApiProtocolLabel(gApiProtocolDraft), gFontSmall,
                    protocolHot ? U_TEXT_C : U_ACCENT_SOFT,
-                   RectF(L.apiProtocol.X + 108, L.apiProtocol.Y, L.apiProtocol.Width - 212, L.apiProtocol.Height),
+                   RectF(L.apiProtocol.X + 108, L.apiProtocol.Y,
+                         L.apiProtocol.Width - 212, L.apiProtocol.Height),
                    StringAlignmentFar, StringAlignmentCenter);
         uiDrawText(g, L"点击切换", gFontTiny, U_FAINT,
-                   RectF(L.apiProtocol.X, L.apiProtocol.Y, L.apiProtocol.Width - 14, L.apiProtocol.Height),
+                   RectF(L.apiProtocol.X, L.apiProtocol.Y,
+                         L.apiProtocol.Width - 14, L.apiProtocol.Height),
                    StringAlignmentFar, StringAlignmentCenter);
         uiDrawText(g, L"API 地址", gFontTiny, U_TEXT_SOFT, L.apiBaseLabel,
                    StringAlignmentNear, StringAlignmentCenter);
         uiDrawText(g, L"完整请求地址，留空则自动识别", gFontTiny, U_FAINT,
-                   RectF(L.apiBaseLabel.X, L.apiBaseLabel.Y, L.apiBaseLabel.Width, L.apiBaseLabel.Height),
+                   RectF(L.apiBaseLabel.X, L.apiBaseLabel.Y,
+                         L.apiBaseLabel.Width, L.apiBaseLabel.Height),
                    StringAlignmentFar, StringAlignmentCenter);
-        uiFillRound(g, L.apiBaseBox, 8, U_BG);
-        uiStrokeRound(g, L.apiBaseBox, 9, Color(255, 68, 55, 98));
+        uiFillRound(g, L.apiBaseBox, 8, Color(255, 16, 18, 22));
+        uiStrokeRound(g, L.apiBaseBox, 8, U_BORDER_STRONG);
         uiDrawText(g, L"模型", gFontTiny, U_TEXT_SOFT, L.apiModelLabel,
                    StringAlignmentNear, StringAlignmentCenter);
         uiDrawText(g, L"填写服务商支持的模型名称", gFontTiny, U_FAINT,
-                   RectF(L.apiModelLabel.X, L.apiModelLabel.Y, L.apiModelLabel.Width, L.apiModelLabel.Height),
+                   RectF(L.apiModelLabel.X, L.apiModelLabel.Y,
+                         L.apiModelLabel.Width, L.apiModelLabel.Height),
                    StringAlignmentFar, StringAlignmentCenter);
-        uiFillRound(g, L.apiModelBox, 8, U_BG);
-        uiStrokeRound(g, L.apiModelBox, 9, Color(255, 68, 55, 98));
+        uiFillRound(g, L.apiModelBox, 8, Color(255, 16, 18, 22));
+        uiStrokeRound(g, L.apiModelBox, 8, U_BORDER_STRONG);
     }
 
-    uiDrawText(g, L"更改在保存后生效 · 密钥由 Windows DPAPI 保护", gFontTiny, U_FAINT,
-               L.apiFootnote, StringAlignmentNear, StringAlignmentCenter, true);
+    if (L.apiFootnote.Y > card.GetBottom() + 6)
+        uiDrawText(g, L"更改在保存后生效 · 密钥由 Windows DPAPI 保护", gFontTiny, U_FAINT,
+                   L.apiFootnote, StringAlignmentNear, StringAlignmentCenter, true);
     const wchar_t* cancelLabel = (gApiKeyEditing || gApiRemoveRequested) ? L"取消" : L"关闭";
     bool cancelHot = gHotId == ID_API_CANCEL;
     bool cancelPressed = gPressedId == ID_API_CANCEL;
-    uiFillRound(g, L.apiCancel, 9,
-                cancelPressed ? U_SURFACE_HOVER : cancelHot ? U_SURFACE_HOVER : U_SURFACE);
-    uiStrokeRound(g, L.apiCancel, 9, U_BORDER_STRONG);
+    uiFillRound(g, L.apiCancel, 8,
+                cancelPressed ? Color(255, 31, 39, 51)
+                : cancelHot ? Color(255, 43, 51, 64) : Color(255, 34, 39, 47));
+    uiStrokeRound(g, L.apiCancel, 8, cancelHot ? Color(255, 88, 111, 145) : U_BORDER_STRONG);
     uiDrawText(g, cancelLabel, gFontSmall, cancelHot ? U_TEXT_C : U_TEXT_SOFT,
                L.apiCancel, StringAlignmentCenter, StringAlignmentCenter);
+
     bool apiBusy = uiApiBusy();
     bool fetching = gModelFetchCurrent && gModelFetchPurpose != UI_FETCH_MENU;
     std::wstring fetchLabel = fetching && gModelFetchPurpose == UI_FETCH_SETTINGS_MODELS
         ? L"获取中…" : L"获取可用模型";
-    uiPaintActionButton(g, L.apiFetchModels, fetchLabel, ID_API_FETCH_MODELS, false,
-                        apiBusy || gModelFetchCurrent != 0 || gApiDeleteAll ||
-                        gApiEditStates.empty());
+    uiPaintSettingsButton(g, L.apiFetchModels, fetchLabel, ID_API_FETCH_MODELS,
+                          apiBusy || gModelFetchCurrent != 0 || gApiDeleteAll ||
+                          gApiEditStates.empty());
     std::wstring testLabel = fetching && gModelFetchPurpose == UI_FETCH_SETTINGS_TEST
         ? L"测试中…" : L"测试连接";
-    uiPaintActionButton(g, L.apiTest, testLabel, ID_API_TEST, false,
-                        apiBusy || gModelFetchCurrent != 0 || gApiDeleteAll ||
-                        gApiEditStates.empty());
+    uiPaintSettingsButton(g, L.apiTest, testLabel, ID_API_TEST,
+                          apiBusy || gModelFetchCurrent != 0 || gApiDeleteAll ||
+                          gApiEditStates.empty());
     const wchar_t* saveLabel = gApiRemoveRequested && !gApiKeyEditing ? L"确认清除"
                               : (gApiKeyEditing || uiApiFieldsDirty()) ? L"保存" : L"完成";
     bool savePressed = gPressedId == ID_API_SAVE;
@@ -1696,11 +1925,12 @@ static void uiPaintApiModal(Graphics& g, const UiLayout& L) {
     Color saveFill = saveDanger ? (savePressed ? Color(255, 150, 62, 70)
                                   : saveHot ? Color(255, 132, 54, 62) : Color(255, 110, 46, 54))
                      : (savePressed ? Color(255, 78, 134, 224)
-                        : saveHot ? Color(255, 92, 148, 236) : U_ACCENT);
-    uiFillRound(g, L.apiSave, 9, saveFill);
+                        : saveHot ? Color(255, 128, 179, 255) : U_ACCENT);
+    uiFillRound(g, L.apiSave, 8, saveFill);
     uiDrawText(g, saveLabel, gFontButton, Color(255, 255, 255, 255),
                L.apiSave, StringAlignmentCenter, StringAlignmentCenter);
 }
+
 
 static void uiPaintSearchPanel(Graphics& g, const UiLayout& L) {
     if (!gSearchOpen) return;
@@ -1725,25 +1955,26 @@ static void uiPaintSearchPanel(Graphics& g, const UiLayout& L) {
 }
 
 static void uiPaintComposer(Graphics& g, const UiLayout& L) {
-    uiFillRound(g, L.composer, 14, U_SURFACE);
-    uiStrokeRound(g, L.composer, 14, gInputFocused ? U_ACCENT : U_BORDER);
+    uiFillRound(g, L.composer, 10, Color(255, 24, 27, 32));
+    uiStrokeRound(g, L.composer, 10, gInputFocused ? Color(170, 110, 168, 254) : U_BORDER);
 
+    // Footer under the composer preserves the real status and keyboard help.
     Color dot = gStatusIsError ? U_DANGER : gBusy ? U_ACCENT : U_SUCCESS;
-    float dotX = L.composer.X + 22, dotY = L.composer.Y + L.composer.Height - 21;
+    float dotX = L.composer.X + 10, dotY = L.composer.Y + L.composer.Height + 15;
     uiFillRound(g, RectF(dotX - 3, dotY - 3, 6, 6), 3, dot);
-    Color statusColor = gStatusIsError ? U_DANGER : U_MUTED;
-    uiDrawText(g, gStatusText, gFontTiny, statusColor,
-               RectF(L.composer.X + 32, L.composer.Y + L.composer.Height - 31,
-                     L.composer.Width - 252, 20),
+    uiDrawText(g, gStatusText, gFontTiny, gStatusIsError ? U_DANGER : U_MUTED,
+               RectF(L.composer.X + 20, L.composer.Y + L.composer.Height + 5,
+                     L.composer.Width * 0.64f, 20),
                StringAlignmentNear, StringAlignmentCenter, true);
     std::wstring shortcut = gFullscreen ? L"Esc 退出全屏 · Ctrl+Enter 发送"
-                                       : L"F11 全屏 · Ctrl+Enter 发送";
+                                       : L"Enter 发送 · Shift+Enter 换行";
     uiDrawText(g, shortcut, gFontTiny, U_FAINT,
-               RectF(L.composer.X + L.composer.Width - 236, L.composer.Y + L.composer.Height - 31,
-                     218, 20), StringAlignmentFar, StringAlignmentCenter);
+               RectF(L.composer.X + L.composer.Width - 252, L.composer.Y + L.composer.Height + 5,
+                     252, 20), StringAlignmentFar, StringAlignmentCenter);
 
     const bool stopMode = gBusy;
     const bool stopping = stopMode && gUiLive.stopping;
+    const bool hasText = gInput && GetWindowTextLengthW(gInput) > 0;
     const int buttonId = stopMode ? ID_STOP : ID_SEND;
     bool hot = gHotId == buttonId && !stopping;
     bool pressed = gPressedId == buttonId && !stopping;
@@ -1751,11 +1982,25 @@ static void uiPaintComposer(Graphics& g, const UiLayout& L) {
                  : stopMode ? (pressed ? Color(255, 150, 62, 70)
                               : hot ? Color(255, 132, 54, 62) : Color(255, 110, 46, 54))
                  : (pressed ? Color(255, 78, 134, 224)
-                    : hot ? Color(255, 92, 148, 236) : U_ACCENT);
-    uiFillRound(g, L.send, 10, fill);
-    uiDrawText(g, stopping ? L"停止中…" : stopMode ? L"停止生成" : L"发送", gFontButton,
-               stopping ? U_MUTED : Color(255, 255, 255, 255),
-               L.send, StringAlignmentCenter, StringAlignmentCenter);
+                    : hot ? Color(255, 140, 190, 255)
+                          : hasText ? U_ACCENT : U_SURFACE_HOVER);
+    uiFillRound(g, L.send, 8, fill);
+    if (stopMode) {
+        if (stopping) {
+            uiDrawText(g, L"…", gFontButton, U_TEXT_SOFT, L.send,
+                       StringAlignmentCenter, StringAlignmentCenter);
+        } else {
+            RectF square(L.send.X + 13, L.send.Y + 13, 12, 12);
+            uiFillRound(g, square, 2, Color(255, 255, 245, 250));
+        }
+    } else {
+        Color ink = hasText ? Color(255, 250, 252, 255) : U_FAINT;
+        float ax = L.send.X + 19, ay = L.send.Y + 19;
+        uiStrokeLine(g, ax, ay + 5.5f, ax, ay - 5.5f, ink, 1.8f);
+        uiStrokeLine(g, ax, ay - 5.5f, ax - 4, ay - 1.5f, ink, 1.8f);
+        uiStrokeLine(g, ax, ay - 5.5f, ax + 4, ay - 1.5f, ink, 1.8f);
+        uiStrokeLine(g, ax - 5.5f, ay + 5.2f, ax + 5.5f, ay + 5.2f, ink, 1.8f);
+    }
 }
 
 static void uiPaintBackground(Graphics& g, const UiLayout& L) {
@@ -1826,40 +2071,44 @@ static void uiCollectChatItems(std::vector<UiChatItem>& items) {
 }
 
 static void uiPaintWelcome(Graphics& g, const UiLayout& L) {
-    float cx = L.chat.X + L.chat.Width * 0.5f;
+    float x = L.chat.X + 18;
     float top = uiWelcomeTop(L);
-    float cy = top + 26;
-    RectF mark(cx - 22, cy - 22, 44, 44);
-    uiFillRound(g, mark, 11, U_SURFACE_SELECT);
-    uiStrokeRound(g, mark, 11, Color(110, 110, 168, 254));
-    uiSparkle(g, cx, cy, 11, U_ACCENT_SOFT);
-
-    uiDrawText(g, L"今天，想完成什么？", gFontHeadline, U_TEXT_C,
-               RectF(L.chat.X, top + 77, L.chat.Width, 46),
-               StringAlignmentCenter, StringAlignmentCenter);
-    uiDrawText(g, L"不止于对话。也能读写你的文件，替你执行本机任务。", gFontBody, U_MUTED,
-               RectF(L.chat.X, top + 126, L.chat.Width, 24),
-               StringAlignmentCenter, StringAlignmentCenter);
+    uiDrawText(g, L"新对话", gFontSmall, U_ACCENT,
+               RectF(x, top, 200, 22), StringAlignmentNear, StringAlignmentCenter);
+    uiDrawText(g, L"从一件具体的事开始。", gFontHeadline, U_TEXT_C,
+               RectF(x, top + 28, L.chat.Width - 36, 46),
+               StringAlignmentNear, StringAlignmentCenter, true);
+    uiDrawText(g, L"描述目标、补充上下文，或引用工作区里的文件。\nYuanAgent 会先理解问题，再调用需要的工具。",
+               gFontBody, U_MUTED,
+               RectF(x, top + 83, L.chat.Width - 36, 52),
+               StringAlignmentNear, StringAlignmentNear, false, true);
 
     const wchar_t* titles[3] = {L"整理工作区", L"编写小工具", L"分析项目"};
-    const wchar_t* details[3] = {L"列文件 · 给建议", L"从一个小任务开始", L"发现优先改进项"};
+    const wchar_t* details[3] = {L"列出目录中的文件，简要说明用途", L"从一个实用的小任务开始", L"检查项目结构，找出优先改进项"};
     for (int i = 0; i < 3; ++i) {
         RectF card = uiSuggestionRect(L, i);
         int id = ID_SUGGEST_BASE + i;
         bool hot = gHotId == id && !gBusy;
-        uiFillRound(g, card, 11, hot ? U_SURFACE_HOVER : U_SURFACE);
-        uiStrokeRound(g, card, 11, hot ? U_BORDER_STRONG : U_BORDER);
-        RectF badge(card.X + 13, card.Y + 20, 28, 28);
-        uiFillRound(g, badge, 7, U_SURFACE_SELECT);
+        uiFillRound(g, card, 9, hot ? U_SURFACE_HOVER : U_SURFACE);
+        uiStrokeRound(g, card, 9, hot ? U_BORDER_STRONG : U_BORDER);
+        RectF badge(card.X + 12, card.Y + 12, 28, 28);
+        uiFillRound(g, badge, 7, hot ? U_SURFACE_SELECT : U_SURFACE_HOVER);
         wchar_t number[3] = {L'0', (wchar_t)(L'1' + i), 0};
-        uiDrawText(g, number, gFontTiny, U_ACCENT, badge,
+        uiDrawText(g, number, gFontTiny, hot ? U_TEXT_C : U_ACCENT, badge,
                    StringAlignmentCenter, StringAlignmentCenter);
         uiDrawText(g, titles[i], gFontButton, hot ? U_TEXT_C : U_TEXT_SOFT,
-                   RectF(card.X + 53, card.Y + 12, card.Width - 61, 24),
+                   RectF(card.X + 51, card.Y + 4, card.Width - 72, 24),
                    StringAlignmentNear, StringAlignmentCenter, true);
-        uiDrawText(g, details[i], gFontTiny, hot ? U_ACCENT_SOFT : U_MUTED,
-                   RectF(card.X + 53, card.Y + 36, card.Width - 61, 20),
+        uiDrawText(g, details[i], gFontTiny, hot ? U_TEXT_SOFT : U_MUTED,
+                   RectF(card.X + 51, card.Y + 26, card.Width - 72, 20),
                    StringAlignmentNear, StringAlignmentCenter, true);
+        float arrowX = card.X + card.Width;
+        uiStrokeLine(g, arrowX - 22, card.Y + 25, arrowX - 16, card.Y + 25,
+                     hot ? U_ACCENT : U_FAINT, 1.2f);
+        uiStrokeLine(g, arrowX - 16, card.Y + 25, arrowX - 20, card.Y + 21,
+                     hot ? U_ACCENT : U_FAINT, 1.2f);
+        uiStrokeLine(g, arrowX - 16, card.Y + 25, arrowX - 20, card.Y + 29,
+                     hot ? U_ACCENT : U_FAINT, 1.2f);
     }
 }
 
@@ -1900,9 +2149,9 @@ static UiLiveMetrics uiMeasureLiveActivity(Graphics& g, const UiLayout& L) {
     }
     if (!m.content.empty()) {
         float tw = 0, th = 0;
-        uiMeasureText(g, m.content, gFontBody, std::max(40.0f, m.maxWidth - 36),
+        uiMeasureText(g, m.content, gFontBody, std::max(40.0f, m.maxWidth),
                       tw, th);
-        m.contentHeight = std::max(44.0f, th + 29.0f);
+        m.contentHeight = std::max(36.0f, th + 30.0f);
         cursor += m.contentHeight;
     } else {
         float tw = 0, th = 0;
@@ -1999,15 +2248,12 @@ static void uiPaintLiveActivity(Graphics& g, const UiLayout& L,
     }
 
     if (!m.content.empty()) {
-        RectF avatar(L.chat.X, y + 2, 28, 28);
-        uiFillRound(g, avatar, 8, U_SURFACE_SELECT);
-        uiStrokeRound(g, avatar, 8, Color(110, 110, 168, 254));
-        uiSparkle(g, avatar.X + 14, avatar.Y + 14, 6.5f, U_ACCENT_SOFT);
-        RectF bubble(x, y, w, m.contentHeight);
-        uiFillRound(g, bubble, 12, U_SURFACE);
-        uiStrokeRound(g, bubble, 12, U_BORDER);
+        RectF avatar(L.chat.X, y + 1, 28, 28);
+        uiPaintBrandMark(g, avatar, L"原", U_ACCENT);
+        uiDrawText(g, L"YuanAgent", gFontSmall, U_ACCENT_SOFT,
+                   RectF(x, y, w, 20), StringAlignmentNear, StringAlignmentCenter);
         uiDrawText(g, m.content, gFontBody, U_TEXT_C,
-                   RectF(x + 18, y + 12, w - 36, m.contentHeight - 21),
+                   RectF(x, y + 26, w, m.contentHeight - 28),
                    StringAlignmentNear, StringAlignmentNear, false, true);
         return;
     }
@@ -2054,6 +2300,7 @@ static void uiPaintLiveProgressOverlay(Graphics& g, const UiLayout& L) {
 static void uiPaintConversation(Graphics& g, const UiLayout& L) {
     uiSyncAgentLive();
     gReasoningHits.clear();
+    gChatCopyHits.clear();
     std::vector<UiChatItem> items;
     uiCollectChatItems(items);
     if (items.empty() && !gBusy) {
@@ -2074,12 +2321,14 @@ static void uiPaintConversation(Graphics& g, const UiLayout& L) {
     for (size_t i = 0; i < items.size(); ++i) {
         const UiChatItem& item = items[i];
         bool user = item.kind == 0;
-        float padX = 18, padY = user ? 11 : 12;
-        float limit = (user ? maxUser : maxAssistant) - padX * 2;
+        float limit = user ? maxUser - 36 : maxAssistant;
+        if (item.kind == 2) limit = std::max(120.0f, maxAssistant - 30);
         float tw = 0, th = 0;
         uiMeasureText(g, item.text, gFontBody, limit, tw, th);
-        float w = std::min(user ? maxUser : maxAssistant, std::max(68.0f, tw + padX * 2 + 8));
-        float h = std::max(44.0f, th + padY * 2 + 5);
+        float w = user ? std::min(maxUser, std::max(68.0f, tw + 42))
+                       : maxAssistant;
+        float h = user ? std::max(44.0f, th + 27)
+                       : (item.kind == 1 ? th + 38 : std::max(48.0f, th + 46));
         float chipH = 0, panelH = 0, panelW = 0;
         bool expanded = false;
         if (item.kind == 1 && !item.reasoning.empty()) {
@@ -2121,23 +2370,49 @@ static void uiPaintConversation(Graphics& g, const UiLayout& L) {
                 uiFillRound(g, bubble, 12, Color(255, 34, 50, 73));
                 uiStrokeRound(g, bubble, 12, Color(255, 58, 85, 120));
                 uiDrawText(g, item.text, gFontBody, U_TEXT_C,
-                           RectF(x + 18, y + 11, w - 36, h - 19),
+                           RectF(x + 18, y + 11, w - 36, h - 18),
+                           StringAlignmentNear, StringAlignmentNear, false, true);
+            } else if (item.kind == 1) {
+                RectF avatar(L.chat.X, y + 1, 28, 28);
+                uiPaintBrandMark(g, avatar, L"原", U_ACCENT);
+                float x = L.chat.X + 42;
+                uiDrawText(g, L"YuanAgent", gFontSmall, U_ACCENT_SOFT,
+                           RectF(x, y, w, 20), StringAlignmentNear, StringAlignmentCenter);
+                uiDrawText(g, item.text, gFontBody, U_TEXT_C,
+                           RectF(x, y + 26, w, h - 30),
                            StringAlignmentNear, StringAlignmentNear, false, true);
             } else {
-                RectF avatar(L.chat.X, y + 2, 28, 28);
-                uiFillRound(g, avatar, 8, U_SURFACE_SELECT);
-                uiStrokeRound(g, avatar, 8, Color(110, 110, 168, 254));
-                uiSparkle(g, avatar.X + 14, avatar.Y + 14, 6.5f, U_ACCENT_SOFT);
+                RectF avatar(L.chat.X, y + 1, 28, 28);
+                uiFillRound(g, avatar, 7, Color(255, 88, 40, 48));
+                uiDrawText(g, L"!", gFontButton, U_DANGER, avatar,
+                           StringAlignmentCenter, StringAlignmentCenter);
                 float x = L.chat.X + 42;
                 RectF bubble(x, y, w, h);
-                bool error = item.kind == 2;
-                uiFillRound(g, bubble, 12, error ? Color(255, 48, 30, 36) : U_SURFACE);
-                uiStrokeRound(g, bubble, 12, error ? Color(255, 120, 60, 68) : U_BORDER);
-                uiDrawText(g, item.text, gFontBody,
-                           error ? U_DANGER : U_TEXT_C,
-                           RectF(x + 18, y + 12, w - 36, h - 21),
+                uiFillRound(g, bubble, 10, Color(255, 48, 30, 36));
+                uiStrokeRound(g, bubble, 10, Color(255, 120, 60, 68));
+                uiDrawText(g, L"请求失败", gFontSmall, U_DANGER,
+                           RectF(x + 15, y + 5, w - 30, 20),
+                           StringAlignmentNear, StringAlignmentCenter);
+                uiDrawText(g, item.text, gFontBody, U_DANGER,
+                           RectF(x + 15, y + 27, w - 30, h - 34),
                            StringAlignmentNear, StringAlignmentNear, false, true);
             }
+            // Every transcript entry has its own copy action.  Keep it on the
+            // sender/header row (or just left of a user bubble) so it stays
+            // easy to find without stealing space from the message itself.
+            RectF copyRect;
+            if (item.kind == 0)
+                copyRect = RectF(L.chat.X + areaW - w - 50, y + 8, 44, 24);
+            else if (item.kind == 1)
+                copyRect = RectF(L.chat.X + 42 + w - 46, y - 1, 44, 24);
+            else
+                copyRect = RectF(L.chat.X + 42 + w - 54, y + 4, 44, 22);
+            uiPaintActionButton(g, copyRect, L"复制",
+                                ID_MESSAGE_COPY_BASE + (int)gChatCopyHits.size(),
+                                false, false);
+            gChatCopyHits.push_back(UiChatCopyHit{copyRect.X, copyRect.Y,
+                                                  copyRect.Width, copyRect.Height,
+                                                  item.messageIndex});
             if (item.kind == 1 && boxes[i].chipH > 0) {
                 float cx = L.chat.X + 42;
                 float cy = y + h + 8;
@@ -2353,6 +2628,14 @@ static void uiPaintFileRefPopup(Graphics& g, const UiLayout& L) {
 }
 
 static int uiHitTest(const UiLayout& L, float fx, float fy) {
+    if (gToolLogOpen) return uiToolLogHitTest(L, fx, fy);
+    if (gUndoModalOpen) {
+        if (uiInRect(L.undoClose, fx, fy)) return ID_UNDO_CLOSE;
+        if (uiInRect(L.undoCancel, fx, fy)) return ID_UNDO_CANCEL;
+        if (!gUndoModalConflict && gUndoModalError.empty() && gUndoFound && !gBusy &&
+            uiInRect(L.undoConfirm, fx, fy)) return ID_UNDO_CONFIRM;
+        return 0;
+    }
     if (gFileRefOpen) {
         for (int i = 0; i < 8; ++i) {
             if (gFileRefRows[i].Width > 0 && uiInRect(gFileRefRows[i], fx, fy))
@@ -2399,7 +2682,7 @@ static int uiHitTest(const UiLayout& L, float fx, float fy) {
             if (gModelMenuScroll + i >= (int)items.size() || !uiInRect(L.modelRows[i], fx, fy))
                 continue;
             const UiModelMenuItem& item = items[gModelMenuScroll + i];
-            return item.header ? 0 : ID_MODEL_OPTION_BASE + item.profile;
+            return item.header ? 0 : ID_MODEL_OPTION_BASE + gModelMenuScroll + i;
         }
         if (uiInRect(L.modelManage, fx, fy)) return ID_MODEL_MANAGE;
         if (uiInRect(L.modelRefresh, fx, fy)) return ID_MODEL_REFRESH;
@@ -2411,6 +2694,7 @@ static int uiHitTest(const UiLayout& L, float fx, float fy) {
     if (uiInRect(L.btnClose, fx, fy)) return ID_CLOSE;
     if (uiInRect(L.btnMax, fx, fy)) return ID_MAXIMIZE;
     if (uiInRect(L.btnMin, fx, fy)) return ID_MINIMIZE;
+    if (!gBusy && uiInRect(L.btnAttach, fx, fy)) return ID_COMPOSER_ATTACH;
     if (!gBusy && gUndoFound && uiInRect(L.btnUndo, fx, fy)) return ID_FILE_UNDO;
     if (uiInRect(L.btnSearch, fx, fy)) return ID_SEARCH;
     if (uiInRect(L.btnTools, fx, fy)) return ID_TOOL_LOG;
@@ -2428,7 +2712,7 @@ static int uiHitTest(const UiLayout& L, float fx, float fy) {
         if (uiInRect(L.searchGo, fx, fy)) return ID_SEARCH_SUBMIT;
     }
     if (uiInRect(L.sessions, fx, fy)) {
-        int row = (int)((fy - L.sessions.Y) / 50.0f) + gSessionScroll;
+        int row = (int)((fy - L.sessions.Y) / 64.0f) + gSessionScroll;
         if (row >= 0 && row < (int)gSessions.size()) {
             RectF r = uiSessionRect(L, row);
             if (uiInRect(r, fx, fy)) return ID_SESSIONS_BASE + row;
@@ -2437,6 +2721,14 @@ static int uiHitTest(const UiLayout& L, float fx, float fy) {
     if (!gBusy && !uiHasConversation()) {
         for (int i = 0; i < 3; ++i)
             if (uiInRect(uiSuggestionRect(L, i), fx, fy)) return ID_SUGGEST_BASE + i;
+    }
+    if (uiInRect(L.chat, fx, fy)) {
+        for (size_t i = 0; i < gChatCopyHits.size(); ++i) {
+            const UiChatCopyHit& hit = gChatCopyHits[i];
+            if (fx >= hit.x && fx < hit.x + hit.w &&
+                fy >= hit.y && fy < hit.y + hit.h)
+                return ID_MESSAGE_COPY_BASE + (int)i;
+        }
     }
     for (size_t i = 0; i < gReasoningHits.size(); ++i) {
         const UiReasoningHit& hit = gReasoningHits[i];
@@ -2505,6 +2797,7 @@ static bool uiApplyWorkspace(const std::wstring& requested) {
     bool changed = _wcsicmp(session.workspace.c_str(), canonical.c_str()) != 0;
     session.workspace = canonical;
     gOpenPolicyMenu = UI_MENU_NONE;
+    if (gWindow) uiLayoutControls(gWindow);
     if (gSearchOpen && gSearchRoot) SetWindowTextW(gSearchRoot, canonical.c_str());
     uiRefreshSessionPolicy(changed ? L"工作区已切换 · 对后续工具调用生效"
                                    : L"当前会话已使用此工作区");
@@ -2545,11 +2838,13 @@ static void uiApplyPermission(const std::string& permission) {
     ChatSession& session = gSessions[gCurrentSession];
     if (session.permission == permission) {
         gOpenPolicyMenu = UI_MENU_NONE;
+        if (gWindow) uiLayoutControls(gWindow);
         InvalidateRect(gWindow, NULL, FALSE);
         return;
     }
     session.permission = permission;
     gOpenPolicyMenu = UI_MENU_NONE;
+    if (gWindow) uiLayoutControls(gWindow);
     uiRefreshSessionPolicy(L"权限已切换为「" + toWide(permissionLabelUtf8(permission)) +
                            L"」 · 对后续工具调用生效");
 }
@@ -2557,6 +2852,7 @@ static void uiApplyPermission(const std::string& permission) {
 static void uiSubmitSearch() {
     if (gBusy) return;
     gOpenPolicyMenu = UI_MENU_NONE;
+    if (gWindow) uiLayoutControls(gWindow);
     std::wstring root = uiControlText(gSearchRoot);
     std::wstring query = uiControlText(gSearchQuery);
     std::wstring request = L"请使用 search_files 工具，在目录“" + root +
@@ -2629,6 +2925,7 @@ static void uiApplyModelForProfile(int profileIndex, const std::string& model) {
     DWORD saveError = 0;
     bool saved = uiSaveProfiles(gApiProfiles, gActiveProfile, saveError);
     gOpenPolicyMenu = UI_MENU_NONE;
+    if (gWindow) uiLayoutControls(gWindow);
     if (!saved) {
         std::wstring stage = gAgentConfigFailStage.empty() ? std::wstring(L"保存配置")
                                                            : gAgentConfigFailStage;
@@ -2969,14 +3266,182 @@ static bool uiStartModelFetch(int purpose = UI_FETCH_MENU, int profileIndex = -1
 }
 
 #include "agent_session_ui.inc"
+#include "tool_log_ui.inc"
+
+static void uiCloseUndoDialog() {
+    gUndoModalOpen = false;
+    gUndoModalConflict = false;
+    gUndoModalError.clear();
+    gHotId = 0;
+    gPressedId = 0;
+    if (gWindow) uiLayoutControls(gWindow);
+    if (gInput) SetFocus(gInput);
+    if (gWindow) InvalidateRect(gWindow, NULL, FALSE);
+}
+
+static void uiOpenFileUndoDialog() {
+    if (gBusy || !gUndoFound || !gWindow) return;
+    std::string error;
+    gUndoDetails = AgentFileUndoDetails();
+    gUndoInspectError.clear();
+    if (!agentFileUndoInspect(agentFileUndoDefaultRoot(), gUndoInfo.id,
+                              gUndoDetails, error))
+        gUndoInspectError = toWide(error);
+    gUndoModalConflict = gUndoDetails.conflict;
+    gUndoModalError = gUndoInspectError;
+    gUndoModalOpen = true;
+    gOpenPolicyMenu = UI_MENU_NONE;
+    uiFileRefClose();
+    gHotId = 0;
+    gPressedId = 0;
+    uiLayoutControls(gWindow);
+    SetFocus(gWindow);
+    InvalidateRect(gWindow, NULL, FALSE);
+}
+
+static void uiConfirmFileUndo() {
+    if (!gUndoModalOpen || gBusy || !gUndoFound ||
+        gUndoModalConflict || !gUndoModalError.empty()) return;
+    const AgentFileUndoTxnInfo pending = gUndoInfo;
+    std::wstring notice;
+    std::string error;
+    bool restored = agentFileUndoApply(agentFileUndoDefaultRoot(), pending.id, notice, error);
+    if (restored) {
+        gUndoModalOpen = false;
+        gUndoModalConflict = false;
+        gUndoModalError.clear();
+        gUndoFound = false;
+        gUndoUndoneShown = true;
+        gUndoInfo = AgentFileUndoTxnInfo();
+        setStatus(notice);
+        gHotId = 0;
+        gPressedId = 0;
+        uiLayoutControls(gWindow);
+        if (gInput) SetFocus(gInput);
+        InvalidateRect(gWindow, NULL, FALSE);
+        return;
+    }
+    // Apply performs its own authoritative pre-write check. On failure keep
+    // the dialog open and reread the conflict metadata, never claiming success.
+    std::string inspectError;
+    gUndoDetails = AgentFileUndoDetails();
+    if (!agentFileUndoInspect(agentFileUndoDefaultRoot(), pending.id,
+                              gUndoDetails, inspectError)) {
+        gUndoInspectError = toWide(inspectError);
+        gUndoModalError = toWide(inspectError);
+    } else if (error.compare(0, 9, "CONFLICT:") == 0) {
+        gUndoModalConflict = true;
+        std::wstring path = toWide(error.substr(9));
+        if (std::find(gUndoDetails.conflicts.begin(), gUndoDetails.conflicts.end(),
+                      path) == gUndoDetails.conflicts.end())
+            gUndoDetails.conflicts.push_back(path);
+    } else {
+        gUndoModalError = toWide(error.empty() ? "撤销未完成" : error);
+    }
+    setStatus(L"无法撤销 · 文件已有新改动，当前内容保持不变", true);
+    gHotId = 0;
+    gPressedId = 0;
+    InvalidateRect(gWindow, NULL, FALSE);
+}
+
+static void uiInsertFileReference() {
+    if (!gInput || gBusy || gApiOpen || gUndoModalOpen) return;
+    int len = GetWindowTextLengthW(gInput);
+    std::vector<wchar_t> buf(len + 1);
+    GetWindowTextW(gInput, &buf[0], len + 1);
+    std::wstring text(&buf[0]);
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageW(gInput, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    if (selStart > text.size()) selStart = (DWORD)text.size();
+    if (selEnd > text.size()) selEnd = (DWORD)text.size();
+    if (selEnd < selStart) std::swap(selStart, selEnd);
+    std::wstring before = text.substr(0, selStart);
+    std::wstring after = text.substr(selEnd);
+    std::wstring insertion = L"@";
+    if (!before.empty() && before[before.size() - 1] != L' ' &&
+        before[before.size() - 1] != L'\n' && before[before.size() - 1] != L'\r')
+        insertion = L" @";
+    if (after.empty()) after = L" ";
+    std::wstring next = before + insertion + after;
+    size_t caret = before.size() + insertion.size();
+    SetWindowTextW(gInput, next.c_str());
+    SendMessageW(gInput, EM_SETSEL, (WPARAM)caret, (LPARAM)caret);
+    SetFocus(gInput);
+    updateInputHint();
+    uiFileRefUpdateFromInput();
+    InvalidateRect(gWindow, NULL, FALSE);
+}
+
+static bool uiCopyTextToClipboard(const std::wstring& text) {
+    if (text.empty() || !OpenClipboard(gWindow)) return false;
+    bool copied = false;
+    if (EmptyClipboard()) {
+        const SIZE_T bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (memory) {
+            void* target = GlobalLock(memory);
+            if (target) {
+                CopyMemory(target, text.c_str(), bytes);
+                GlobalUnlock(memory);
+                copied = SetClipboardData(CF_UNICODETEXT, memory) != NULL;
+            }
+            if (!copied) GlobalFree(memory);
+        }
+    }
+    CloseClipboard();
+    return copied;
+}
+
+// Copy the original UTF-8 text, not the Markdown-rendered preview. Error rows
+// use the message count as a synthetic index because they have no Message.
+static bool uiMessageCopyText(size_t index, std::wstring& text) {
+    text.clear();
+    if (index < gMessages.size()) {
+        text = toWide(gMessages[index].content);
+        return !text.empty();
+    }
+    if (index == gMessages.size() && gCurrentSession >= 0 &&
+        gCurrentSession < (int)gSessions.size() &&
+        !gSessions[gCurrentSession].error.empty()) {
+        text = gSessions[gCurrentSession].error;
+        return !text.empty();
+    }
+    return false;
+}
 
 static void uiExecuteAction(int id) {
+    if (gToolLogOpen) {
+        uiToolLogAction(id);
+        return;
+    }
+    if (gUndoModalOpen) {
+        if (id == ID_UNDO_CANCEL || id == ID_UNDO_CLOSE) uiCloseUndoDialog();
+        else if (id == ID_UNDO_CONFIRM) uiConfirmFileUndo();
+        return;
+    }
     if (uiSessionAction(id)) return;
+    if (id >= ID_MESSAGE_COPY_BASE && id < ID_MESSAGE_COPY_BASE + 100000) {
+        size_t hitIndex = (size_t)(id - ID_MESSAGE_COPY_BASE);
+        if (hitIndex < gChatCopyHits.size()) {
+            std::wstring text;
+            if (uiMessageCopyText(gChatCopyHits[hitIndex].messageIndex, text) &&
+                uiCopyTextToClipboard(text)) {
+                setStatus(L"已复制这条对话");
+                if (gWindow) SetFocus(gInput);
+            } else {
+                setStatus(L"复制失败 · 剪贴板暂时不可用", true);
+            }
+            if (gWindow) InvalidateRect(gWindow, NULL, FALSE);
+        }
+        return;
+    }
     const bool policyControl = id == ID_WORKSPACE || id == ID_PERMISSION ||
         id == ID_WS_CHOOSE || id == ID_WS_DEFAULT ||
         id == ID_MODEL || id == ID_MODEL_MANAGE || id == ID_MODEL_REFRESH ||
         (id >= ID_PERM_OPTION_BASE && id < ID_PERM_OPTION_BASE + 3);
+    const int previousPolicyMenu = gOpenPolicyMenu;
     if (!policyControl) gOpenPolicyMenu = UI_MENU_NONE;
+    if (gWindow && previousPolicyMenu != gOpenPolicyMenu) uiLayoutControls(gWindow);
     if (id >= ID_REASONING_BASE && id < ID_REASONING_BASE + 2000) {
         size_t index = (size_t)(id - ID_REASONING_BASE);
         if (index >= gMessages.size() || gMessages[index].role != "assistant" ||
@@ -3104,12 +3569,14 @@ static void uiExecuteAction(int id) {
     if (id == ID_WORKSPACE) {
         if (gBusy) return;
         gOpenPolicyMenu = gOpenPolicyMenu == UI_MENU_WORKSPACE ? UI_MENU_NONE : UI_MENU_WORKSPACE;
+        uiLayoutControls(gWindow);
         InvalidateRect(gWindow, NULL, FALSE);
         return;
     }
     if (id == ID_PERMISSION) {
         if (gBusy) return;
         gOpenPolicyMenu = gOpenPolicyMenu == UI_MENU_PERMISSION ? UI_MENU_NONE : UI_MENU_PERMISSION;
+        uiLayoutControls(gWindow);
         InvalidateRect(gWindow, NULL, FALSE);
         return;
     }
@@ -3126,6 +3593,7 @@ static void uiExecuteAction(int id) {
     if (id == ID_MODEL) {
         if (gBusy) return;
         gOpenPolicyMenu = gOpenPolicyMenu == UI_MENU_MODEL ? UI_MENU_NONE : UI_MENU_MODEL;
+        uiLayoutControls(gWindow);
         InvalidateRect(gWindow, NULL, FALSE);
         return;
     }
@@ -3136,6 +3604,7 @@ static void uiExecuteAction(int id) {
     if (id == ID_MODEL_REFRESH) {
         if (gBusy || gModelFetchCurrent != 0) return;
         gOpenPolicyMenu = UI_MENU_NONE;
+        uiLayoutControls(gWindow);
         if (gApiKey.empty() || gBaseUrl.empty() || gModel.empty())
             setStatus(L"请先在「API 设置」中填写密钥、地址和模型", true);
         else
@@ -3230,8 +3699,7 @@ static void uiExecuteAction(int id) {
         return;
     }
     if (id == ID_TOOL_LOG) {
-        showToolLog();
-        InvalidateRect(gWindow, NULL, FALSE);
+        uiOpenToolLogDialog();
         return;
     }
     if (id == ID_COPY) {
@@ -3239,38 +3707,11 @@ static void uiExecuteAction(int id) {
         return;
     }
     if (id == ID_FILE_UNDO) {
-        if (gBusy || !gUndoFound) return;
-        AgentFileUndoTxnInfo pending = gUndoInfo;
-        std::wstring question = L"撤销最近一次文件改动？\r\n\r\n" + pending.title +
-            L"\r\n共 " + std::to_wstring(pending.actions) + L" 项改动。\r\n\r\n" +
-            L"只回退这些由本机文件工具完成的改动；如果文件之后又被修改，将停止撤销并保留现场。";
-        if (MessageBoxW(gWindow, question.c_str(), L"YuanAgent · 撤销文件改动",
-                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
-            SetFocus(gInput);
-            return;
-        }
-        std::wstring notice;
-        std::string error;
-        bool restored = agentFileUndoApply(agentFileUndoDefaultRoot(), pending.id, notice, error);
-        uiRefreshUndoInfo();
-        if (restored) {
-            setStatus(notice);
-            SetFocus(gInput);
-            InvalidateRect(gWindow, NULL, FALSE);
-            return;
-        }
-        if (error.compare(0, 9, "CONFLICT:") == 0) {
-            std::wstring path = toWide(error.substr(9));
-            std::wstring conflict = L"无法撤销：以下文件在备份之后又被修改，当前内容保持不变。\r\n\r\n" + path;
-            setStatus(L"无法撤销 · 文件已有新改动，当前内容保持不变", true);
-            MessageBoxW(gWindow, conflict.c_str(), L"YuanAgent · 撤销冲突", MB_OK | MB_ICONWARNING);
-        } else {
-            setStatus(L"撤销未完成 · " + toWide(error), true);
-            MessageBoxW(gWindow, (L"撤销未完成：\r\n\r\n" + toWide(error)).c_str(),
-                        L"YuanAgent · 撤销文件改动", MB_OK | MB_ICONWARNING);
-        }
-        SetFocus(gInput);
-        InvalidateRect(gWindow, NULL, FALSE);
+        uiOpenFileUndoDialog();
+        return;
+    }
+    if (id == ID_COMPOSER_ATTACH) {
+        uiInsertFileReference();
         return;
     }
     if (id == ID_SEARCH) {
@@ -3346,9 +3787,7 @@ static int uiEditLineHeight() {
     return height;
 }
 
-// A single-line EDIT paints from the top of its own window even when that
-// window is taller than one line.  Center a one-line-high native control in
-// its painted box instead of leaving unused height below the text.
+// Single-line EDIT controls on the auxiliary toolbars use a one-line window.
 static void uiMoveSingleLineEdit(HWND control, int x, int y, int width, int height) {
     if (!control || width <= 0 || height <= 0) return;
     int lineHeight = uiEditLineHeight();
@@ -3360,12 +3799,14 @@ static int gInputBoxX = 0;
 static int gInputBoxY = 0;
 static int gInputBoxWidth = 0;
 static int gInputBoxHeight = 0;
+static int gInputWheelRemainder = 0;
 
 // Keep the native multiline EDIT's formatting rectangle untouched.  EM_SETRECTNP
 // moves the glyphs, but the native Win32 caret remains at the old top-left cell
-// (observed on Windows 7-compatible EDIT controls).  Center the whole native
-// control instead: its caret, selection, scrolling and IME positioning then all
-// use the same text origin.  The parent paints the surrounding composer box.
+// (observed on Windows 7-compatible EDIT controls).  Give the control a fixed
+// two-row viewport and center that whole window in the composer instead: its
+// caret, selection, scrolling and IME positioning then all use the same origin.
+// A blank second row is intentional; more than two rows scroll inside the EDIT.
 static void uiInputUpdateTextLayout(HWND hwnd) {
     if (!hwnd) return;
     int left = gInputBoxX;
@@ -3380,12 +3821,9 @@ static void uiInputUpdateTextLayout(HWND hwnd) {
         left = 0;
         top = 0;
     }
-    int lineHeight = uiEditLineHeight();
-    int lines = (int)SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
-    if (lines < 1) lines = 1;
+    int lineHeight = std::max(1, uiEditLineHeight());
     int viewportLines = std::max(1, height / lineHeight);
-    int visibleLines = std::min(lines, viewportLines);
-    int textHeight = visibleLines * lineHeight;
+    int textHeight = viewportLines * lineHeight;
     if (textHeight > height) textHeight = height;
     if (textHeight < 1) textHeight = 1;
     int insetX = (int)std::floor(12.0f * gUiScale + 0.5f);
@@ -3396,6 +3834,63 @@ static void uiInputUpdateTextLayout(HWND hwnd) {
                  SWP_NOZORDER | SWP_NOACTIVATE);
     if (GetFocus() == hwnd) SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
     InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static const int UI_INPUT_WHEEL_LINES = 2;
+
+// A wheel notch moves the first visible row while keeping it inside the
+// scrollable range.  Pure geometry, so the input's top/bottom boundaries can
+// be covered by the offline regression without synthesizing desktop input.
+static int uiScrollLineTarget(int first, int lines, int visible, int notches) {
+    if (visible < 1) visible = 1;
+    int maximum = std::max(0, lines - visible);
+    if (first < 0) first = 0;
+    if (first > maximum) first = maximum;
+    // Positive WM_MOUSEWHEEL deltas mean wheel-up: reveal earlier rows.
+    int target = first - notches * UI_INPUT_WHEEL_LINES;
+    if (target < 0) target = 0;
+    if (target > maximum) target = maximum;
+    return target;
+}
+
+static void uiPaintInputScrollIndicator(HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    if (rc.right - rc.left < 10 || rc.bottom - rc.top < 10) return;
+    const int lineHeight = std::max(1, uiEditLineHeight());
+    const int visible = std::max(1, (int)(rc.bottom - rc.top) / lineHeight);
+    const int lines = (int)SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
+    if (lines <= visible) return;
+    int first = (int)SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+    int maximum = lines - visible;
+    if (maximum < 1) maximum = 1;
+    if (first < 0) first = 0;
+    if (first > maximum) first = maximum;
+    const int pad = std::max(2, (int)std::floor(5.0f * gUiScale + 0.5f));
+    const int trackW = std::max(3, (int)std::floor(3.0f * gUiScale + 0.5f));
+    const int trackX = rc.right - pad - trackW;
+    const int trackY = rc.top + pad;
+    const int trackH = rc.bottom - rc.top - 2 * pad;
+    if (trackH < 6) return;
+    int thumbH = std::max(std::max(10, (int)std::floor(14.0f * gUiScale + 0.5f)),
+                          (int)((long long)trackH * visible / lines));
+    if (thumbH > trackH) thumbH = trackH;
+    const int thumbY = trackY + (int)((long long)(trackH - thumbH) * first / maximum);
+    HDC dc = GetDC(hwnd);
+    if (!dc) return;
+    HBRUSH trackBrush = CreateSolidBrush(RGB(48, 55, 67));
+    if (trackBrush) {
+        RECT track = {trackX, trackY, trackX + trackW, trackY + trackH};
+        FillRect(dc, &track, trackBrush);
+        DeleteObject(trackBrush);
+    }
+    HBRUSH thumbBrush = CreateSolidBrush(RGB(112, 128, 150));
+    if (thumbBrush) {
+        RECT thumb = {trackX, thumbY, trackX + trackW, thumbY + thumbH};
+        FillRect(dc, &thumb, thumbBrush);
+        DeleteObject(thumbBrush);
+    }
+    ReleaseDC(hwnd, dc);
 }
 
 static LRESULT CALLBACK uiInputSubclass(HWND hwnd, UINT message, WPARAM wParam,
@@ -3416,7 +3911,7 @@ static LRESULT CALLBACK uiInputSubclass(HWND hwnd, UINT message, WPARAM wParam,
                 HGDIOBJ old = SelectObject(dc, gFont);
                 RECT tr = rc;
                 int insetX = (int)std::floor(12.0f * gUiScale + 0.5f);
-                int top = std::max(0, (int)(rc.bottom - rc.top - uiEditLineHeight()) / 2);
+                int top = 0;
                 tr.left = insetX;
                 tr.right = rc.right - insetX;
                 tr.top = top;
@@ -3428,6 +3923,7 @@ static LRESULT CALLBACK uiInputSubclass(HWND hwnd, UINT message, WPARAM wParam,
                 ReleaseDC(hwnd, dc);
             }
         }
+        uiPaintInputScrollIndicator(hwnd);
         return result;
     }
     if (message == WM_CHAR || (message == WM_KEYDOWN &&
@@ -3464,11 +3960,35 @@ static LRESULT CALLBACK uiInputSubclass(HWND hwnd, UINT message, WPARAM wParam,
     }
     if (message == WM_KEYDOWN && wParam == VK_RETURN && (GetKeyState(VK_CONTROL) & 0x8000)) {
         gOpenPolicyMenu = UI_MENU_NONE;
+        if (gWindow) uiLayoutControls(gWindow);
         uiFileRefClose();
         sendCurrent();
         return 0;
     }
     if (message == WM_MOUSEWHEEL) {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        const int lineHeight = std::max(1, uiEditLineHeight());
+        const int visible = std::max(1, (int)(rc.bottom - rc.top) / lineHeight);
+        const int lines = (int)SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
+        const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        if (lines > visible && delta != 0) {
+            if ((gInputWheelRemainder > 0 && delta < 0) ||
+                (gInputWheelRemainder < 0 && delta > 0))
+                gInputWheelRemainder = 0;
+            gInputWheelRemainder += delta;
+            int notches = gInputWheelRemainder / WHEEL_DELTA;
+            gInputWheelRemainder -= notches * WHEEL_DELTA;
+            if (notches != 0) {
+                int first = (int)SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+                int target = uiScrollLineTarget(first, lines, visible, notches);
+                if (target != first)
+                    SendMessageW(hwnd, EM_LINESCROLL, 0, (LPARAM)(target - first));
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        gInputWheelRemainder = 0;
         return SendMessageW(gWindow, WM_MOUSEWHEEL, wParam, lParam);
     }
     if (message == WM_SETFOCUS) {
@@ -3558,7 +4078,8 @@ static LRESULT CALLBACK uiApiEditSubclass(HWND hwnd, UINT message, WPARAM wParam
 
 static void uiLayoutControls(HWND window) {
     UiLayout L = uiCurrentLayout();
-    const bool sessionModal = gSessionSearchOpen || gSessionExportOpen;
+    const bool sessionModal = gSessionSearchOpen || gSessionExportOpen ||
+                              gUndoModalOpen || gToolLogOpen;
     if (gInput) {
         int x = (int)std::floor(L.input.X * gUiScale + 0.5f);
         int y = (int)std::floor(L.input.Y * gUiScale + 0.5f);
@@ -3569,7 +4090,8 @@ static void uiLayoutControls(HWND window) {
         gInputBoxWidth = w;
         gInputBoxHeight = h;
         uiInputUpdateTextLayout(gInput);
-        ShowWindow(gInput, (gApiOpen || sessionModal) ? SW_HIDE : SW_SHOW);
+        ShowWindow(gInput, (gApiOpen || sessionModal ||
+                            gOpenPolicyMenu != UI_MENU_NONE) ? SW_HIDE : SW_SHOW);
     }
     if (gSearchRoot) {
         int rx = (int)std::floor(L.rootField.X * gUiScale + 0.5f);
@@ -3627,6 +4149,29 @@ static void uiToggleMaximize() {
     ShowWindow(gWindow, IsZoomed(gWindow) ? SW_RESTORE : SW_MAXIMIZE);
 }
 
+static void uiApplyWindowChrome(HWND window) {
+    if (!window) return;
+    // Keep Win32 resizing/snapping, but paint the complete client surface
+    // ourselves.  Without this, a WS_THICKFRAME creates a light native frame
+    // around the dark UI on Windows 10/11.
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+        DwmSetWindowAttributeFn setAttribute =
+            (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (setAttribute) {
+            BOOL dark = TRUE;
+            setAttribute(window, 20, &dark, sizeof(dark)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            setAttribute(window, 19, &dark, sizeof(dark)); // pre-20H1 fallback
+            DWORD border = RGB(20, 22, 25);               // match the app canvas
+            setAttribute(window, 34, &border, sizeof(border)); // DWMWA_BORDER_COLOR
+            DWORD corner = 1;                             // DWMWCP_DONOTROUND
+            setAttribute(window, 33, &corner, sizeof(corner));
+        }
+        FreeLibrary(dwm);
+    }
+}
+
 static void uiToggleFullscreen() {
     if (!gWindow) return;
     if (!gFullscreen) {
@@ -3659,6 +4204,99 @@ static void uiToggleFullscreen() {
     uiLayoutControls(gWindow);
     SetFocus(gApiOpen ? gApiKeyEdit : gInput);
     InvalidateRect(gWindow, NULL, FALSE);
+}
+
+static void uiPaintUndoModal(Graphics& g, const UiLayout& L) {
+    if (!gUndoModalOpen) return;
+    SolidBrush dim(Color(176, 4, 6, 10));
+    g.FillRectangle(&dim, RectF(0, 0, (float)L.w, (float)L.h));
+    const RectF m = L.undoModal;
+    const bool blocked = gUndoModalConflict || !gUndoModalError.empty();
+    const Color accent = blocked ? U_DANGER : U_ACCENT;
+    uiFillRound(g, RectF(m.X - 2, m.Y + 6, m.Width + 4, m.Height + 5), 17, Color(105, 0, 0, 0));
+    uiFillRound(g, m, 13, Color(255, 37, 41, 48));
+    uiStrokeRound(g, m, 13, blocked ? Color(255, 116, 58, 67) : U_BORDER_STRONG);
+
+    // Small file-history mark beside the eyebrow text.
+    RectF mark(m.X + 26, m.Y + 22, 22, 22);
+    uiPaintBrandMark(g, mark, L"原", accent);
+    uiDrawText(g, L"文件改动保护", gFontTiny, accent,
+               RectF(m.X + 57, m.Y + 20, m.Width - 116, 24),
+               StringAlignmentNear, StringAlignmentCenter);
+    std::wstring title = blocked ? L"暂时不能撤销" : L"撤销本次文件改动";
+    uiDrawText(g, title, gFontTitle, U_TEXT_C,
+               RectF(m.X + 26, m.Y + 53, m.Width - 92, 32),
+               StringAlignmentNear, StringAlignmentCenter, true);
+    bool closeHot = gHotId == ID_UNDO_CLOSE;
+    if (closeHot) uiFillRound(g, L.undoClose, 7, U_SURFACE_HOVER);
+    Color closeInk = closeHot ? U_TEXT_C : U_MUTED;
+    float xx = L.undoClose.X + 11, xy = L.undoClose.Y + 11;
+    uiStrokeLine(g, xx, xy, xx + 8, xy + 8, closeInk, 1.3f);
+    uiStrokeLine(g, xx + 8, xy, xx, xy + 8, closeInk, 1.3f);
+
+    const size_t count = gUndoDetails.paths.size();
+    std::wstring summary;
+    if (!gUndoModalError.empty()) {
+        summary = L"撤销没有完成：" + gUndoModalError + L" 当前文件保持不变。";
+    } else if (gUndoModalConflict) {
+        summary = L"文件在最近一次改动后被再次修改，为避免覆盖这些变化，撤销没有执行。请检查下面的路径。";
+    } else {
+        summary = L"将还原 " + std::to_wstring(count) + L" 个路径";
+        if (gUndoInfo.actions > 0)
+            summary += L"（最近一轮 " + std::to_wstring(gUndoInfo.actions) + L" 项文件操作）";
+        summary += L"。只恢复备份中的内容，其他文件不会改变。";
+    }
+    uiDrawText(g, summary, gFontSmall, blocked ? Color(255, 232, 172, 179) : U_MUTED,
+               RectF(m.X + 26, m.Y + 91, m.Width - 52, 46),
+               StringAlignmentNear, StringAlignmentNear, false, true);
+    uiStrokeLine(g, m.X + 24, m.Y + 140, m.X + m.Width - 24, m.Y + 140, U_BORDER);
+    uiDrawText(g, L"受影响的路径", gFontTiny, U_MUTED,
+               RectF(m.X + 26, m.Y + 148, m.Width - 52, 20),
+               StringAlignmentNear, StringAlignmentCenter);
+    uiDrawText(g, std::to_wstring(count) + L" 个", gFontTiny, U_FAINT,
+               RectF(m.X + m.Width - 130, m.Y + 148, 104, 20),
+               StringAlignmentFar, StringAlignmentCenter);
+
+    const float listTop = m.Y + 176;
+    const float listBottom = L.undoConfirm.Y - 14;
+    const float rowH = 23;
+    const int visible = std::max(1, (int)((listBottom - listTop) / rowH));
+    const int shown = std::min((int)count, visible);
+    for (int i = 0; i < shown; ++i) {
+        const std::wstring& path = gUndoDetails.paths[i];
+        bool conflict = std::find(gUndoDetails.conflicts.begin(),
+                                  gUndoDetails.conflicts.end(), path) != gUndoDetails.conflicts.end();
+        float py = listTop + i * rowH;
+        RectF dot(m.X + 29, py + 8, 6, 6);
+        uiFillRound(g, dot, 3, conflict ? U_DANGER : blocked ? U_MUTED : U_SUCCESS);
+        uiDrawText(g, path, gFontSmall, conflict ? U_DANGER : U_TEXT_SOFT,
+                   RectF(m.X + 44, py, m.Width - 70, rowH),
+                   StringAlignmentNear, StringAlignmentCenter, true);
+    }
+    if ((int)count > shown) {
+        uiDrawText(g, L"另有 " + std::to_wstring(count - shown) + L" 个路径未显示",
+                   gFontTiny, U_FAINT,
+                   RectF(m.X + 44, listTop + shown * rowH, m.Width - 70, 20),
+                   StringAlignmentNear, StringAlignmentCenter);
+    }
+
+    bool cancelHot = gHotId == ID_UNDO_CANCEL;
+    bool cancelPressed = gPressedId == ID_UNDO_CANCEL;
+    uiFillRound(g, L.undoCancel, 8,
+                cancelPressed ? U_SURFACE_HOVER : cancelHot ? U_SURFACE_HOVER : Color(255, 44, 49, 57));
+    uiStrokeRound(g, L.undoCancel, 8, cancelHot ? U_BORDER_STRONG : U_BORDER);
+    uiDrawText(g, blocked ? L"关闭" : L"暂不撤销", gFontSmall, U_TEXT_SOFT,
+               L.undoCancel, StringAlignmentCenter, StringAlignmentCenter);
+    bool confirmEnabled = !blocked && gUndoFound && !gBusy;
+    bool confirmHot = gHotId == ID_UNDO_CONFIRM && confirmEnabled;
+    bool confirmPressed = gPressedId == ID_UNDO_CONFIRM && confirmEnabled;
+    Color confirmFill = !confirmEnabled ? U_SURFACE_HOVER
+        : confirmPressed ? Color(255, 76, 132, 222)
+        : confirmHot ? Color(255, 142, 190, 255) : U_ACCENT;
+    uiFillRound(g, L.undoConfirm, 8, confirmFill);
+    uiDrawText(g, blocked ? L"暂不可撤销" : L"确认撤销", gFontButton,
+               confirmEnabled ? Color(255, 250, 252, 255) : U_FAINT,
+               L.undoConfirm, StringAlignmentCenter, StringAlignmentCenter);
 }
 
 static void uiPaintWindow(HWND window) {
@@ -3696,12 +4334,14 @@ static void uiPaintWindow(HWND window) {
     uiPaintLiveProgressOverlay(g, L);
     uiPaintSearchPanel(g, L);
     uiPaintConversation(g, L);
-    uiPaintPolicyBar(g, L);
     uiPaintComposer(g, L);
+    uiPaintPolicyBar(g, L);
     uiPaintPolicyMenus(g, L);
     uiPaintApiModal(g, L);
     uiPaintFileRefPopup(g, L);
     uiPaintSessionModals(g, L);
+    uiPaintUndoModal(g, L);
+    uiPaintToolLogModal(g, L);
     const int dx = paint.rcPaint.left, dy = paint.rcPaint.top;
     const int dw = paint.rcPaint.right - dx, dh = paint.rcPaint.bottom - dy;
     if (dw > 0 && dh > 0) {
@@ -3712,12 +4352,20 @@ static void uiPaintWindow(HWND window) {
 
 static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
+        case WM_NCCALCSIZE:
+            // The whole window is our custom client area: no native caption
+            // strip, no light resize frame, no inset gutter.
+            if (wParam) return 0;
+            break;
+        case WM_NCACTIVATE:
+            return TRUE;
         case WM_NCHITTEST: {
             POINT point;
             point.x = (short)LOWORD(lParam);
             point.y = (short)HIWORD(lParam);
             ScreenToClient(window, &point);
-            if (gFullscreen || gApiOpen || gSessionSearchOpen || gSessionExportOpen)
+            if (gFullscreen || gApiOpen || gSessionSearchOpen || gSessionExportOpen ||
+                gToolLogOpen)
                 return HTCLIENT;
             RECT rc;
             GetClientRect(window, &rc);
@@ -3854,7 +4502,8 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
                     paths.push_back(std::wstring(&buf[0]));
             }
             DragFinish(drop);
-            if (!gBusy && !gApiOpen && !gSessionSearchOpen && !gSessionExportOpen)
+            if (!gBusy && !gApiOpen && !gSessionSearchOpen &&
+                !gSessionExportOpen && !gUndoModalOpen && !gToolLogOpen)
                 uiFileRefInsertDrops(paths);
             return 0;
         }
@@ -3862,6 +4511,15 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
             MINMAXINFO* limits = reinterpret_cast<MINMAXINFO*>(lParam);
             limits->ptMinTrackSize.x = (LONG)std::floor(920.0f * gUiScale + 0.5f);
             limits->ptMinTrackSize.y = (LONG)std::floor(620.0f * gUiScale + 0.5f);
+            MONITORINFO monitorInfo;
+            monitorInfo.cbSize = sizeof(monitorInfo);
+            HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            if (GetMonitorInfoW(monitor, &monitorInfo)) {
+                limits->ptMaxPosition.x = monitorInfo.rcWork.left - monitorInfo.rcMonitor.left;
+                limits->ptMaxPosition.y = monitorInfo.rcWork.top - monitorInfo.rcMonitor.top;
+                limits->ptMaxSize.x = monitorInfo.rcWork.right - monitorInfo.rcWork.left;
+                limits->ptMaxSize.y = monitorInfo.rcWork.bottom - monitorInfo.rcWork.top;
+            }
             return 0;
         }
         case WM_MOUSEMOVE: {
@@ -3909,9 +4567,12 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
                                (short)HIWORD(lParam) / gUiScale);
             const bool policyHit = id == ID_WORKSPACE || id == ID_PERMISSION ||
                 id == ID_WS_CHOOSE || id == ID_WS_DEFAULT ||
+                id == ID_MODEL || id == ID_MODEL_MANAGE || id == ID_MODEL_REFRESH ||
+                (id >= ID_MODEL_OPTION_BASE && id < ID_MODEL_OPTION_BASE + 2000) ||
                 (id >= ID_PERM_OPTION_BASE && id < ID_PERM_OPTION_BASE + 3);
             if (gOpenPolicyMenu != UI_MENU_NONE && !policyHit) {
                 gOpenPolicyMenu = UI_MENU_NONE;
+                uiLayoutControls(window);
                 InvalidateRect(window, NULL, FALSE);
             }
             if (id != 0) {
@@ -3920,7 +4581,8 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
                 gMouseCaptured = true;
                 InvalidateRect(window, NULL, FALSE);
             } else {
-                if (gSessionSearchOpen) SetFocus(gSessionSearchEdit);
+                if (gUndoModalOpen || gToolLogOpen) SetFocus(gWindow);
+                else if (gSessionSearchOpen) SetFocus(gSessionSearchEdit);
                 else if (gSessionExportOpen) SetFocus(gWindow);
                 else SetFocus(gApiOpen ? gApiKeyEdit : gInput);
             }
@@ -3950,7 +4612,17 @@ static LRESULT CALLBACK uiWindowProc(HWND window, UINT message, WPARAM wParam, L
             }
             return 0;
         case WM_MOUSEWHEEL: {
+            if (gUndoModalOpen) return 0;
             if (gApiOpen) return 0;
+            if (gToolLogOpen) {
+                POINT point;
+                point.x = (short)LOWORD(lParam);
+                point.y = (short)HIWORD(lParam);
+                ScreenToClient(window, &point);
+                uiToolLogWheel(GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA,
+                               point.x / gUiScale, point.y / gUiScale);
+                return 0;
+            }
             if (gSessionSearchOpen) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
                 if (delta) uiSessionSearchScrollBy(-delta);
@@ -4371,6 +5043,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
         return 1;
     }
     gWindow = window;
+    uiApplyWindowChrome(window);
     int firstShow = (showCommand == SW_SHOWMINIMIZED || showCommand == SW_SHOWMINNOACTIVE)
         ? showCommand : SW_SHOWMAXIMIZED;
     ShowWindow(window, firstShow);
@@ -4385,7 +5058,20 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-        if (gSessionSearchOpen) {
+        if (gToolLogOpen) {
+            if (msg.message == WM_KEYDOWN && uiToolLogKey(msg.wParam))
+                continue;
+        } else if (gUndoModalOpen) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                uiCloseUndoDialog();
+                continue;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
+                !(GetKeyState(VK_CONTROL) & 0x8000)) {
+                uiConfirmFileUndo();
+                continue;
+            }
+        } else if (gSessionSearchOpen) {
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
                 uiSessionCloseSearch(true);
                 continue;
@@ -4422,6 +5108,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCommand) {
             }
             if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && gOpenPolicyMenu != UI_MENU_NONE) {
                 gOpenPolicyMenu = UI_MENU_NONE;
+                uiLayoutControls(gWindow);
                 InvalidateRect(gWindow, NULL, FALSE);
                 continue;
             }

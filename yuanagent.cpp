@@ -1544,7 +1544,7 @@ static std::wstring gStatusText = L"就绪 · 本地工具已启用";
 static bool gStatusIsError = false;
 static bool gTrackingMouse = false;
 static const COLORREF UI_TEXT = RGB(236, 239, 244);
-static const COLORREF UI_INPUT_BG = RGB(27, 30, 35);
+static const COLORREF UI_INPUT_BG = RGB(24, 27, 32);
 static std::vector<Message> gMessages;
 static std::vector<ChatSession> gSessions;
 static int gCurrentSession = -1;

@@ -1003,6 +1003,48 @@ static bool agentFileUndoLatest(const std::wstring& root,
     return found;
 }
 
+static bool agentFileUndoIdSafe(const std::string& id);
+
+struct AgentFileUndoDetails {
+    std::vector<std::wstring> paths;
+    std::vector<std::wstring> conflicts;
+    bool checked;
+    bool conflict;
+    AgentFileUndoDetails() : checked(false), conflict(false) {}
+};
+
+// Read-only preview for the local confirmation card. The authoritative check
+// stays in agentFileUndoApply(), immediately before the first write.
+static bool agentFileUndoInspect(const std::wstring& root,
+                                 const std::string& id,
+                                 AgentFileUndoDetails& details,
+                                 std::string& error) {
+    details = AgentFileUndoDetails();
+    error.clear();
+    if (!agentFileUndoIdSafe(id)) {
+        error = "Invalid undo transaction identifier.";
+        return false;
+    }
+    std::wstring finalDir = agentFileUndoJoin(
+        agentFileUndoJoin(agentFileUndoTrimSlash(root), toWide(id)), L"final");
+    if (!agentFileUndoReadPaths(agentFileUndoJoin(finalDir, L"paths.bin"),
+                                details.paths, error)) return false;
+    for (size_t i = 0; i < details.paths.size(); ++i) {
+        std::wstringstream snapshot;
+        snapshot << L"state-" << i;
+        bool equal = false;
+        if (!agentFileUndoMatches(details.paths[i],
+                                  agentFileUndoJoin(finalDir, snapshot.str()),
+                                  equal, error)) return false;
+        if (!equal) {
+            details.conflict = true;
+            details.conflicts.push_back(details.paths[i]);
+        }
+    }
+    details.checked = true;
+    return true;
+}
+
 static bool agentFileUndoIdSafe(const std::string& id) {
     if (id.size() < 5 || id.size() > 160 || id.compare(0, 4, "txn-") != 0) return false;
     for (size_t i = 0; i < id.size(); ++i) {

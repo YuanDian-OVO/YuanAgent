@@ -479,7 +479,9 @@ int main(int argc, char** argv) {
     gSavedModels.clear();
     for (int i = 0; i < 8; ++i) gSavedModels.push_back("layout-model-" + std::to_string(i));
     gModelFetchDetailLines = 7;
-    UiLayout shortLayout = uiMakeLayout(1060, 700);
+    // The UI-v2 composer places the policy bar lower; 640 keeps this a
+    // genuinely constrained height for the model diagnostics regression.
+    UiLayout shortLayout = uiMakeLayout(1060, 640);
     policyCheck(shortLayout.modelDetailLines > 0 && shortLayout.modelDetailLines < 7 &&
                     shortLayout.modelMenu.GetBottom() <= shortLayout.policyBar.Y - 7.0f &&
                     shortLayout.modelManage.Y + shortLayout.modelManage.Height <
@@ -493,6 +495,50 @@ int main(int argc, char** argv) {
                 "model diagnostics show all wrapped lines when vertical space permits");
     gSavedModels = savedBeforeLayout;
     gModelFetchDetailLines = 0;
+    policyCheck(tallLayout.input.Height == 52.0f &&
+                    tallLayout.composer.Height == 132.0f &&
+                    tallLayout.composer.GetBottom() <= 900.0f &&
+                    tallLayout.input.GetBottom() <= tallLayout.composer.GetBottom(),
+                "the composer reserves a two-row input viewport");
+    policyCheck(uiScrollLineTarget(0, 8, 2, -1) == 2 &&
+                    uiScrollLineTarget(2, 8, 2, -1) == 4 &&
+                    uiScrollLineTarget(5, 8, 2, -1) == 6 &&
+                    uiScrollLineTarget(6, 8, 2, 1) == 4 &&
+                    uiScrollLineTarget(0, 8, 2, 1) == 0 &&
+                    uiScrollLineTarget(3, 2, 2, 1) == 0,
+                "wheel-up reveals earlier input rows and scrolling stays in the viewport");
+    std::vector<Message> savedCopyMessages = gMessages;
+    std::vector<ChatSession> savedCopySessions = gSessions;
+    int savedCopySession = gCurrentSession;
+    gMessages.clear();
+    gSessions.clear();
+    Message copyUser;
+    copyUser.role = "user";
+    copyUser.content = "第一行 原文\n第二行 <tag> & **保留 Markdown**";
+    Message copyAssistant;
+    copyAssistant.role = "assistant";
+    copyAssistant.content = "  助手显示为 Markdown，但复制必须保留原文。\n\n- 第一项\n- 第二项  ";
+    gMessages.push_back(copyUser);
+    gMessages.push_back(copyAssistant);
+    ChatSession copySession;
+    copySession.error = L"请求失败 · 保留这条错误";
+    gSessions.push_back(copySession);
+    gCurrentSession = 0;
+    std::wstring copiedText;
+    policyCheck(uiMessageCopyText(0, copiedText) &&
+                    copiedText == toWide(copyUser.content),
+                "user message copy preserves the original text and whitespace");
+    policyCheck(uiMessageCopyText(1, copiedText) &&
+                    copiedText == toWide(copyAssistant.content),
+                "assistant message copy uses its original Markdown source");
+    policyCheck(uiMessageCopyText(2, copiedText) &&
+                    copiedText == copySession.error,
+                "failed request copy keeps the full error text");
+    policyCheck(!uiMessageCopyText(3, copiedText) && copiedText.empty(),
+                "missing message indexes never copy an unrelated entry");
+    gMessages = savedCopyMessages;
+    gSessions = savedCopySessions;
+    gCurrentSession = savedCopySession;
 
     std::printf("[capability tools and file operations]\n");
     policyCheck(testToolDefines(wwTools, "edit_file") && testToolDefines(wwTools, "copy_file") &&
