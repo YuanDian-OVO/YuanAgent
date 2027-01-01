@@ -2,9 +2,9 @@
 
 面向 Windows 7 的原生桌面 Agent。C++ 实现，调用系统自带的 WinHTTP、Win32 和 GDI+，不依赖 Python、Node.js 或额外的运行库 DLL。默认使用 DeepSeek，也可以接入支持工具调用的 OpenAI Chat、OpenAI Responses、Anthropic Messages 或 Gemini 原生 API。除文件操作外，完全权限下可以使用后台任务、桌面应用与鼠标键盘、剪贴板、截图、网页读取和文件下载工具。
 
-![YuanAgent UI-v2 候选界面](docs/validation-2027-01-01-ui-v2-copy.png)
+![YuanAgent UI-v2 界面](docs/validation-2027-01-01-ui-v2-copy.png)
 
-当前发布：[YuanAgent v1.2.0](https://github.com/YuanDian-OVO/YuanAgent/releases/tag/v1.2.0)。下载主程序、便携 ZIP、环境检测程序和 SHA-256 校验文件。仓库 `main` 已接入下述 UI-v2 候选并重建主程序，**该候选尚未发布**；公开 `v1.2.0` 及已发布成品保持不变。
+当前发布：[YuanAgent v1.3.0](https://github.com/YuanDian-OVO/YuanAgent/releases/tag/v1.3.0)。下载主程序、便携 ZIP、环境检测程序和 SHA-256 校验文件。本版以 UI-v2 更新界面与交互，保留 `v1.2.0` 的文件备份与撤销；上一版及更早的发布成品保持不变。
 
 ## 工作区与 Agent 权限
 
@@ -105,7 +105,7 @@ build_win7.bat
 
 脚本输出同目录的 `YuanAgent.exe`。使用 `-std=c++11 -Os`、函数段回收、`-static`、`-s` 与 `-mwindows` 生成无控制台窗口的最小单文件。**不启用 LTO**：GCC 16.2.0 `-flto` 出现了 `lto-wrapper`／`symtab.cc:26` 相关编译失败，因此保留稳定的非 LTO 构建。
 
-构建脚本会检查编译器目标是否为 `i686-*` 且不是 UCRT；不满足时在编译前停止，避免误把 64 位/UCRT 产物当作 Win7 交付。仓库中的当前候选 `YuanAgent.exe` 已用 **MinGW-W64 i686 MSVCRT GCC 16.2.0** 静态构建并核对：它是 **Win32 PE32（x86）GUI 程序，子系统版本 5.02，1,988,096 字节（约 1.90 MiB）**，SHA-256 `AD340C9AB94D27092C160CB981E189E774B38E95D1ADA3E29EB04423C5BEEB3D`。导入表为 `COMCTL32`、`COMDLG32`、`CRYPT32`、`GDI32`、`gdiplus`、`KERNEL32`、`msvcrt`、`ole32`、`SHELL32`、`USER32`、`WINHTTP`，没有 `api-ms-win-crt-*.dll`，不需要随包分发 GCC 运行时 DLL。
+构建脚本会检查编译器目标是否为 `i686-*` 且不是 UCRT；不满足时在编译前停止，避免误把 64 位/UCRT 产物当作 Win7 交付。`v1.3.0` 的 `YuanAgent.exe` 已用 **MinGW-W64 i686 MSVCRT GCC 16.2.0** 静态构建并核对：它是 **Win32 PE32（x86）GUI 程序，子系统版本 5.02，1,988,096 字节（约 1.90 MiB）**，SHA-256 `AD340C9AB94D27092C160CB981E189E774B38E95D1ADA3E29EB04423C5BEEB3D`。导入表为 `COMCTL32`、`COMDLG32`、`CRYPT32`、`GDI32`、`gdiplus`、`KERNEL32`、`msvcrt`、`ole32`、`SHELL32`、`USER32`、`WINHTTP`，没有 `api-ms-win-crt-*.dll`，不需要随包分发 GCC 运行时 DLL。
 
 ## 环境检测与修复
 
@@ -128,7 +128,7 @@ YuanAgentEnvCheck.exe --all --fix      :: 检测并自动修复可安全修复�
 
 设置 `YUANAGENT_MODEL_FETCH_TEST_URL` 指向受控的本地模拟接口时，同一测试套件还会运行 6 项真实 WinHTTP 检查（共 **240 项通过、0 失败**），覆盖两个服务各自使用不同密钥、成功获取模型、401 原始错误保留、空列表、损坏 JSON 与 HTTP 200 错误对象的分类；不会连接真实收费服务。
 
-**UI-v2 候选实测（2027-01-01，不属于离线套件的自动发现检查）：** 当前 Windows 11、144 DPI 下运行最终 i686 候选，在隔离配置和本地无密钥会话夹具上通过真实窗口操作核对了逐条复制与剪贴板原文、失败卡完整文本及复制、两行输入框滚轮滚动，并实际打开工具记录列表/详情；最终程序大小、哈希、截图、操作与范围见 [UI-v2 候选验收记录](docs/validation-2027-01-01-ui-v2.md)。这是当前 Windows 的候选验收，不是独立 Win7 或真实收费模型验收；UI-v2 的自绘撤销对话框没有在本次重新跑通整条真实文件恢复流程，后端与回归沿用 `v1.2.0` 的验证基础。
+**UI-v2 实测（2027-01-01，`v1.3.0` 发布基线，不属于离线套件的自动发现检查）：** 当前 Windows 11、144 DPI 下运行最终 i686 构建，在隔离配置和本地无密钥会话夹具上通过真实窗口操作核对了逐条复制与剪贴板原文、失败卡完整文本及复制、两行输入框滚轮滚动，并实际打开工具记录列表/详情；最终程序大小、哈希、截图、操作与范围见 [UI-v2 发布基线验收记录](docs/validation-2027-01-01-ui-v2.md)。这是当前 Windows 的验收，不是独立 Win7 或真实收费模型验收；UI-v2 的自绘撤销对话框没有在本次重新跑通整条真实文件恢复流程，后端与回归沿用 `v1.2.0` 的验证基础。
 
 另保留了独立的本地存储回归测试：`session_store_tests.cpp`（历史 i686 静态构建下 **64 项通过、0 失败**；覆盖会话文件往返、思考原文及非法 UTF-8/超大字段拒绝、v1 旧会话读取与升级保存、CRC/截断/边界与写入失败保留旧文件）和 `api_store_test.cpp`（旧版迁移、多服务独立字段 DPAPI 加解密、篡改拒绝、名称与模型列表规范化、拒绝保存不破坏原文件等）。运行 API 存储测试前需将 `AGENT_CONFIG_DIR` 指向独立的可用临时目录；它不会访问真实 API。`test_sse.cpp` 用于检查 SSE 增量解码。这些独立测试不属于 `test_policy.bat` 的项数计数；本轮 **234／240** 的数字仅来自该套件，未把它们计入本轮复跑结果。
 
