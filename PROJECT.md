@@ -9,6 +9,7 @@
 - 已发布版本：`v1.3.0`（UI-v2）；上一版 `v1.2.0`（文件撤销）；`v1.1.0` 标签指向 `1e44d2bc72b484ec80b416e9edff577f3735c152`，旧版发布成品保留不动。
 - 公开交付：<https://github.com/YuanDian-OVO/YuanAgent/releases/tag/v1.3.0>。包括主程序、环境检测程序、便携 ZIP 和 SHA-256 校验文件。
 - `v1.3.0` 产物：`YuanAgent.exe` 为 i686 MSVCRT / PE32 GUI 子系统 5.02，1,988,096 字节，SHA-256 `AD340C9AB94D27092C160CB981E189E774B38E95D1ADA3E29EB04423C5BEEB3D`；`YuanAgentEnvCheck.exe` 1,161,728 字节，SHA-256 `4C9EB055419774138DC3DC03816B6DD2A56EF9F00AB54AAFCDAFAD9B09214E35`；便携 ZIP 2,178,492 字节，SHA-256 `17BEEF9D8310239DF5ADE58A1C789F64D11BFC079A4A90DAB02C75049FBAC27B`。
+- 2027-01-01 发布回读：`v1.3.0` 已公开（GitHub Release API ID `506355492`，非草稿、非预发布，`/releases/latest` 指向它，`main` 与标签 `v1.3.0` 指向提交 `d80cc2e`）。发布后以未登录 API 和公开页面核对：正文与发布文本一致、页面 HTTP 200；四个资产逐一下载，字节数与 SHA-256 均与上文及 GitHub 记录的摘要一致；便携 ZIP 可展开为 18 个文件，根目录前缀正确。
 
 ## 推进记录与边界
 
